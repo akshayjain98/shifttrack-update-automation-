@@ -33,6 +33,7 @@ def _out(s: SettingsService) -> SettingsOut:
         tracker_saturday_weeks=s.saturday_weeks(),
         tracker_skip_dates=s.skip_dates(),
         fallback_update_text=s.fallback_update_text(),
+        update_pool=s.update_pool(),
         ai_consent=s.ai_consent(),
         field_mapping=s.mapping_raw(),
         field_mapping_verified=s.mapping_verified(),

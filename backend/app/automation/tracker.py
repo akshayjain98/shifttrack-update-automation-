@@ -158,11 +158,11 @@ def start_session(page: Page, base_url: str, spec: TrackerSpec, *, project: str,
         step(f"No '{billing_type}' button shown; keeping ShiftTrack's default")
 
     reason_box = find_visible(page, spec.reason)
-    if reason_box:
-        if not reason.strip():
-            raise FormValidationError("ShiftTrack requires a 'Reason for Non-Billable' - set it in Settings")
+    if reason_box and reason.strip():
         reason_box[0].fill(reason)
         step("Filled the non-billable reason")
+    elif reason_box:
+        step("Left 'Reason for Non-Billable' empty (as configured)")
 
     confirm, _ = resolve(page, spec.confirm_start, timeout_ms, "Start Tracker button")
     responses: list[int] = []
@@ -180,7 +180,8 @@ def start_session(page: Page, base_url: str, spec: TrackerSpec, *, project: str,
     finally:
         page.remove_listener("response", on_response)
     if not responses:
-        raise AutomationError("No response from ShiftTrack after 'Start Tracker' - check the tracker manually")
+        hint = " ShiftTrack may require a 'Reason for Non-Billable' for this project (Settings -> default form values)." if reason_box and not reason.strip() else ""
+        raise AutomationError("ShiftTrack did not start the tracker after 'Start Tracker' - nothing was sent." + hint)
     if not 200 <= responses[-1] < 300:
         raise AutomationError(f"ShiftTrack rejected the start (HTTP {responses[-1]})")
     after = read_state(page, base_url, spec, timeout_ms)

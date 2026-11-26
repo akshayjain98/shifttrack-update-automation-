@@ -136,7 +136,7 @@ docker compose up -d
 3. **Settings → Default ShiftTrack form values:**
    * `project`: part of your project's name as shown in the tracker's project list, for example `Manoj`
    * `billing_type`: `Non-Billable` or `Billable`
-   * `non_billable_reason`: needed only if ShiftTrack asks for a reason when you start
+   * `non_billable_reason`: optional. If it's empty, the reason field is left blank.
 4. **Settings → Tracker automation:** check the windows, the minimum hours, your work days and any
    leave dates. Then tick **Start and end my ShiftTrack tracker automatically**. You can also flip this
    on the dashboard ("Daily automation ON").
@@ -170,6 +170,10 @@ a screenshot, and never submits.
   Saturdays and all Sundays are off (toggle which Saturdays at the top of the page). Click a day to set
   start only, end only, both (working day) or neither (leave), or reset it to the default. You can also
   **write that day's update in advance**: it is used automatically when the session ends that day.
+* **My update list (Settings):** your own ready-made update texts, one per line. Every working day
+  that has no update you wrote yourself gets one of them **at random** in the morning (never one used in
+  the previous 10 days). It shows as "✎ auto" on the Calendar and you can still edit it. **Random from my
+  list** on a calendar day re-rolls it.
 * **Leave / holidays:** click the day on the Calendar and choose **Day off / leave**, or use **Skip
   today** on the dashboard. Choose your work
   days in Settings (Mon–Fri by default; add Saturday if you work alternate Saturdays and skip the off

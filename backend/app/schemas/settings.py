@@ -15,6 +15,7 @@ class SettingsOut(BaseModel):
     tracker_saturday_weeks: list[int]
     tracker_skip_dates: list[str]
     fallback_update_text: str
+    update_pool: list[str]
     ai_consent: bool
     field_mapping: dict
     field_mapping_verified: bool
@@ -43,6 +44,7 @@ class SettingsUpdate(BaseModel):
     tracker_saturday_weeks: list[int] | None = None
     tracker_skip_dates: list[str] | None = Field(default=None, max_length=400)
     fallback_update_text: str | None = Field(default=None, max_length=2000)
+    update_pool: list[str] | None = Field(default=None, max_length=300)
     ai_consent: bool | None = None
     field_mapping: dict[str, Any] | None = None
     field_mapping_verified: bool | None = None

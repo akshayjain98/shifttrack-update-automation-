@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import uuid
+from datetime import date
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.api.deps import current_user
@@ -62,6 +64,16 @@ def list_updates(
 ) -> UpdateList:
     items, total = UpdateService(db).repo.list(status=status_filter, limit=limit, offset=offset)
     return UpdateList(items=[UpdateOut.model_validate(i) for i in items], total=total)
+
+
+class RandomRequest(BaseModel):
+    update_date: date
+
+
+@router.post("/random", response_model=UpdateOut)
+def random_update(body: RandomRequest, db: Session = Depends(get_db)) -> UpdateOut:
+    """Fill a day's update with a random text from your update list."""
+    return UpdateOut.model_validate(UpdateService(db).randomize(body.update_date))
 
 
 @router.get("/today", response_model=UpdateOut | None)

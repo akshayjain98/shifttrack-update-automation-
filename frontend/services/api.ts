@@ -72,6 +72,7 @@ export const api = {
   deleteUpdate: (id: string) => request<void>(`/updates/${id}`, { method: "DELETE" }),
   generate: (body: { yesterday_work: string; today_plan: string; blockers: string; update_id?: string }) =>
     request<GenerateResponse>("/updates/generate", { method: "POST", body: json(body) }),
+  randomUpdate: (update_date: string) => request<DailyUpdate>("/updates/random", { method: "POST", body: json({ update_date }) }),
   approve: (id: string) => request<DailyUpdate>(`/updates/${id}/approve`, { method: "POST" }),
   revokeApproval: (id: string) => request<DailyUpdate>(`/updates/${id}/revoke-approval`, { method: "POST" }),
 

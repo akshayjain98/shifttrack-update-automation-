@@ -118,6 +118,7 @@ export interface AppSettings {
   tracker_work_days: number[];
   tracker_skip_dates: string[];
   fallback_update_text: string;
+  update_pool: string[];
   ai_consent: boolean;
   field_mapping: Record<string, unknown>;
   field_mapping_verified: boolean;

@@ -79,12 +79,16 @@ def test_start_tracker_selects_project_and_type(db, mock_state, verified_mapping
     assert ex.execution_status == ExecutionStatus.skipped and len(mock_state.starts) == 1
 
 
-def test_start_tracker_needs_reason_for_billable_capable_project(db, mock_state, verified_mapping):
+def test_non_billable_reason_is_optional(db, mock_state, verified_mapping):
+    """Reason left empty -> not filled and the start is not blocked; filled when configured."""
     SettingsService(db).update({"default_form_values": {"project": "Apollo", "billing_type": "Non-Billable"}})
     db.commit()
     ex = run(db, ExecutionType.tracker_start)
-    assert ex.execution_status == ExecutionStatus.failed and "Reason for Non-Billable" in ex.error_message
-    assert mock_state.starts == []
+    assert ex.execution_status == ExecutionStatus.success, ex.error_message
+    assert mock_state.starts[0]["nonBillableReason"] == ""
+    assert any("Left 'Reason for Non-Billable' empty" in s["msg"] for s in ex.details["steps"])
+
+    mock_state.reset()
     SettingsService(db).update({"default_form_values": {"project": "Apollo", "billing_type": "Non-Billable",
                                                         "non_billable_reason": "Internal support work"}})
     db.commit()

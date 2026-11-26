@@ -59,6 +59,7 @@ def month(month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"), db:
             "update": None if u is None else {
                 "id": str(u.id), "status": u.status.value, "final_content": u.final_content or "",
                 "length": len((u.final_content or "").strip()), "submitted_at": u.submitted_at,
+                "auto": (u.form_values or {}).get("source") == "pool",
             },
         })
     return {
@@ -70,6 +71,7 @@ def month(month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"), db:
         "start_window": s.start_window(),
         "end_window": s.end_window(),
         "automation_enabled": s.automation_enabled(),
+        "pool_size": len(s.update_pool()),
         "days": days,
     }
 

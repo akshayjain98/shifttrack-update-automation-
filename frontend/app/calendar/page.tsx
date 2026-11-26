@@ -15,7 +15,7 @@ interface CalDay {
   start: boolean;
   end: boolean;
   source: "default" | "override" | "skipped";
-  update: null | { id: string; status: string; final_content: string; length: number; submitted_at: string | null };
+  update: null | { id: string; status: string; final_content: string; length: number; submitted_at: string | null; auto: boolean };
 }
 interface CalMonth {
   month: string;
@@ -26,6 +26,7 @@ interface CalMonth {
   start_window: string;
   end_window: string;
   automation_enabled: boolean;
+  pool_size: number;
   days: CalDay[];
 }
 
@@ -131,13 +132,13 @@ export default function CalendarPage() {
               <span className="flex items-center gap-1"><span className="rounded bg-emerald-100 px-1.5 text-emerald-800">▶ start</span> tracker starts {data.start_window}</span>
               <span className="flex items-center gap-1"><span className="rounded bg-indigo-100 px-1.5 text-indigo-800">■ end</span> session ends {data.end_window} (after 8h30m)</span>
               <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" /> changed from the default rule</span>
-              <span className="flex items-center gap-1">✎ update written · ✓ submitted</span>
+              <span className="flex items-center gap-1">✎ update written (auto = picked from your list) · ✓ submitted</span>
             </div>
           </Card>
         </>
       )}
 
-      {open && data && <DayPanel day={open} today={data.today} onClose={() => setOpen(null)} onChanged={refresh} />}
+      {open && data && <DayPanel day={open} today={data.today} poolSize={data.pool_size} onClose={() => setOpen(null)} onChanged={refresh} />}
     </>
   );
 }
@@ -166,14 +167,14 @@ function DayCell({ day, today, onClick }: { day: CalDay; today: string; onClick:
       )}
       {u && (
         <span className={`mt-auto truncate text-[10px] sm:text-[11px] ${u.status === "submitted" ? "text-emerald-700" : u.length >= MIN ? "text-slate-600" : "text-amber-700"}`}>
-          {u.status === "submitted" ? "✓ submitted" : `✎ ${u.length >= MIN ? "update" : "too short"}`}
+          {u.status === "submitted" ? "✓ submitted" : `✎ ${u.length < MIN ? "too short" : u.auto ? "auto" : "update"}`}
         </span>
       )}
     </button>
   );
 }
 
-function DayPanel({ day, today, onClose, onChanged }: { day: CalDay; today: string; onClose: () => void; onChanged: () => Promise<void> }) {
+function DayPanel({ day, today, poolSize, onClose, onChanged }: { day: CalDay; today: string; poolSize: number; onClose: () => void; onChanged: () => Promise<void> }) {
   const toast = useToast();
   const [text, setText] = useState(day.update?.final_content || "");
   const [busy, setBusy] = useState<string | null>(null);
@@ -236,10 +237,20 @@ function DayPanel({ day, today, onClose, onChanged }: { day: CalDay; today: stri
         <textarea id="adv" rows={5} className="input" disabled={locked} value={text} onChange={(e) => setText(e.target.value)}
           placeholder="What you did / will do that day. Sent to ShiftTrack when the session ends." />
         <div className={`mt-1 text-xs ${len < MIN ? "text-amber-700" : "text-slate-500"}`}>{len} characters (ShiftTrack needs at least {MIN})</div>
-        {day.end && !day.update && !locked && <p className="mt-1 text-xs text-amber-700">No update yet: without one (or a fallback text in Settings) the session will not be ended that day.</p>}
+        {day.end && !day.update && !locked && (
+          <p className="mt-1 text-xs text-slate-500">
+            {poolSize > 0
+              ? `Leave empty and one of your ${poolSize} saved updates is picked at random that morning.`
+              : "No update yet, and your update list (Settings) is empty: the session will not be ended that day."}
+          </p>
+        )}
+        {day.update?.auto && <p className="mt-1 text-xs text-slate-500">Picked at random from your update list - edit it if you like.</p>}
         <div className="mt-3 flex flex-wrap items-center gap-2">
           {!locked && (
             <Button onClick={saveUpdate} loading={busy === "save"} disabled={len < MIN || text === (day.update?.final_content || "")}>Save update</Button>
+          )}
+          {!locked && poolSize > 0 && (
+            <Button variant="secondary" loading={busy === "rnd"} onClick={run("rnd", () => api.randomUpdate(day.date), "Picked a random update")}>Random from my list</Button>
           )}
           <Link href={day.update ? `/updates/${day.update.id}` : `/updates/new?date=${day.date}`} className="text-sm text-brand-600 underline">
             Open full editor (notes, AI generate)

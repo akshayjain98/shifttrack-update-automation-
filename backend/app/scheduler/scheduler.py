@@ -115,9 +115,24 @@ class SchedulerWorker:
                 if job_id not in self._busy and self.scheduler.get_job(job_id):
                     self.scheduler.remove_job(job_id)
             if active:
+                if day["end"] and not plan.get("update_prepared"):
+                    self._prepare_update(plan, today)
                 self._schedule(plan, start=day["start"], end=day["end"])
             self._publish(plan, conf)
             return plan
+
+    def _prepare_update(self, plan: dict, today: date) -> None:
+        """Put a random text from your update list on today's update, unless you already wrote one."""
+        from app.services.update_service import UpdateService
+
+        with db_session() as db:
+            existing = UpdateService(db, self.cfg).repo.get_by_date(today)
+            upd = existing or UpdateService(db, self.cfg).ensure_from_pool(today)
+            if upd is not None and existing is None:
+                log.info("Today's update picked at random from your update list")
+                plan.setdefault("notes", []).append("Today's update was picked at random from your update list.")
+        plan["update_prepared"] = upd is not None
+        self._save_plan(plan)
 
     def _schedule(self, plan: dict, *, start: bool = True, end: bool = True) -> None:
         now = self.now()

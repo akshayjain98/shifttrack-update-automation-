@@ -1,9 +1,11 @@
 """Daily update CRUD, generation and approval rules."""
 from __future__ import annotations
 
+import random
 import uuid
 from datetime import date
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -125,3 +127,45 @@ class UpdateService:
         upd.status, upd.approved_at = UpdateStatus.pending_approval, None
         self.db.commit()
         return upd
+
+    # ------------------------------------------------------------------ update pool
+    POOL_SOURCE = "pool"
+    NO_REPEAT_DAYS = 10
+
+    def pick_from_pool(self, day: date) -> str | None:
+        """A random text from your pool, avoiding the texts used on the most recent days."""
+        pool = self.settings.update_pool()
+        if not pool:
+            return None
+        recent = set(
+            self.db.execute(
+                select(DailyUpdate.final_content)
+                .where(DailyUpdate.update_date != day, DailyUpdate.final_content.is_not(None))
+                .order_by(DailyUpdate.update_date.desc())
+                .limit(min(self.NO_REPEAT_DAYS, max(0, len(pool) - 1)))
+            ).scalars()
+        )
+        candidates = [t for t in pool if t not in recent] or pool
+        return random.SystemRandom().choice(candidates)
+
+    def ensure_from_pool(self, day: date) -> DailyUpdate | None:
+        """Create the day's update from the pool if there is none. Never overwrites your own text."""
+        upd = self.repo.get_by_date(day)
+        if upd is not None:
+            return upd
+        text = self.pick_from_pool(day)
+        if text is None:
+            return None
+        return self.create(update_date=day, yesterday_work="", today_plan="", blockers="", final_content=text,
+                           form_values={"source": self.POOL_SOURCE})
+
+    def randomize(self, day: date) -> DailyUpdate:
+        """Replace (or create) the day's text with a random pool entry - used by the calendar button."""
+        text = self.pick_from_pool(day)
+        if text is None:
+            raise ConflictError("Your update list is empty. Add updates in Settings first.")
+        upd = self.repo.get_by_date(day)
+        if upd is None:
+            return self.create(update_date=day, yesterday_work="", today_plan="", blockers="", final_content=text,
+                               form_values={"source": self.POOL_SOURCE})
+        return self.update(upd.id, {"final_content": text, "form_values": {**(upd.form_values or {}), "source": self.POOL_SOURCE}})

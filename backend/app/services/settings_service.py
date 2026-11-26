@@ -24,6 +24,7 @@ K_SKIP_DATES = "tracker_skip_dates"
 K_FALLBACK_TEXT = "fallback_update_text"
 K_SATURDAY_WEEKS = "tracker_saturday_weeks"   # which Saturdays of the month are working (1..5)
 K_DAY_OVERRIDES = "tracker_day_overrides"     # {"YYYY-MM-DD": {"start": bool, "end": bool}}
+K_UPDATE_POOL = "update_pool"                 # your own update texts; one is picked at random per day
 # written by the scheduler / automation (read-only for the API)
 K_SCHEDULER_STATE = "scheduler_state"
 K_TRACKER_PLAN = "tracker_plan"
@@ -43,6 +44,7 @@ EDITABLE_KEYS = {
     K_FALLBACK_TEXT,
     K_SATURDAY_WEEKS,
     K_DAY_OVERRIDES,
+    K_UPDATE_POOL,
 }
 
 DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5]  # ISO weekdays, Monday = 1
@@ -129,6 +131,9 @@ class SettingsService:
         on = self.default_working(d)
         return {"start": on, "end": on, "source": "default"}
 
+    def update_pool(self) -> list[str]:
+        return list(self.repo.get(K_UPDATE_POOL) or [])
+
     def is_workday(self, d: date) -> bool:
         p = self.day_plan(d)
         return p["start"] or p["end"]
@@ -171,6 +176,15 @@ class SettingsService:
             if any(d < 1 or d > 7 for d in days):
                 raise ValueError("Work days are ISO weekdays 1 (Mon) .. 7 (Sun)")
             changes[K_WORK_DAYS] = days
+        if K_UPDATE_POOL in changes:
+            items = [" ".join(str(x).split()) for x in changes[K_UPDATE_POOL]]
+            items = list(dict.fromkeys(x for x in items if x))  # drop blanks and duplicates, keep order
+            short = [i + 1 for i, x in enumerate(items) if len(x) < 50]
+            if short:
+                raise ValueError(f"Every update needs at least 50 characters (too short: #{', #'.join(map(str, short))})")
+            if len(items) > 300 or any(len(x) > 2000 for x in items):
+                raise ValueError("At most 300 updates of up to 2000 characters each")
+            changes[K_UPDATE_POOL] = items
         if K_SATURDAY_WEEKS in changes:
             weeks = sorted({int(w) for w in changes[K_SATURDAY_WEEKS]})
             if any(w < 1 or w > 5 for w in weeks):

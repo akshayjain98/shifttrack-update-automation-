@@ -103,7 +103,7 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
             <div className="mt-2"><Alert kind="info">AUTO_SUBMIT is off or the mapping is unverified: at the end time the update is only previewed and waits for your approval.</Alert></div>
           )}
           {status.automation_enabled && !today && !skipped && (
-            <div className="mt-2"><Alert kind="warning">No update written for today yet. <Link className="underline" href="/updates/new">Write it</Link> before the end time (or set a fallback text in Settings), otherwise the session will not be ended.</Alert></div>
+            <div className="mt-2"><Alert kind="info">No update for today yet. One is picked at random from your update list (Settings) - or <Link className="underline" href="/updates/new">write your own</Link>. If the list is empty, the session will not be ended.</Alert></div>
           )}
         </div>
       </div>

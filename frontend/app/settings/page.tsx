@@ -7,6 +7,10 @@ import { Alert, Button, Card, ConfirmDialog, PageHeader } from "@/components/com
 import { api } from "@/services/api";
 import type { AppSettings } from "@/types";
 
+const poolItems = (t: string) => t.split("\n").map((x) => x.replace(/^\s*\d+[.)]\s*/, "").trim()).filter(Boolean);
+const poolLines = (t: string) => poolItems(t).length;
+const poolShort = (t: string) => poolItems(t).filter((x) => x.length < 50).length;
+
 export default function SettingsPage() {
   const toast = useToast();
   const [s, setS] = useState<AppSettings | null>(null);
@@ -16,12 +20,14 @@ export default function SettingsPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState<"reset" | "verify" | "consent" | null>(null);
   const [pw, setPw] = useState({ current: "", next: "" });
+  const [pool, setPool] = useState("");
 
   const hydrate = (x: AppSettings) => {
     setS(x);
     setTk({ start: x.tracker_start_window, end: x.tracker_end_window, minH: String(x.tracker_min_work_minutes / 60),
       days: x.tracker_work_days, skip: x.tracker_skip_dates.join(", "), fallback: x.fallback_update_text });
     setMappingText(JSON.stringify(x.field_mapping, null, 2));
+    setPool(x.update_pool.join("\n"));
     setDefaults(Object.entries(x.default_form_values));
   };
 
@@ -91,7 +97,7 @@ export default function SettingsPage() {
               <input id="skip" className="input font-mono" value={tk.skip} onChange={(e) => setTk({ ...tk, skip: e.target.value })} placeholder="2026-12-25, 2026-12-31" />
             </div>
             <div>
-              <label className="label" htmlFor="fb">Fallback update text (optional, your own words, min 50 chars)</label>
+              <label className="label" htmlFor="fb">Fallback update text (only used if your update list is empty)</label>
               <textarea id="fb" rows={2} className="input" value={tk.fallback} onChange={(e) => setTk({ ...tk, fallback: e.target.value })}
                 placeholder="Used only if you did not write today's update. Empty = the session is NOT ended without an update." />
             </div>
@@ -112,6 +118,18 @@ export default function SettingsPage() {
                 : "Set AUTO_SUBMIT=true in .env. Until then the end time only prepares a preview and waits for your approval (the tracker keeps running)."}
             </Alert>
           </div>
+        </Card>
+
+        <Card title="My update list" className="lg:col-span-2"
+          actions={<Button loading={busy === "pool"} disabled={pool === s.update_pool.join("\n")}
+            onClick={() => save("pool", { update_pool: poolItems(pool) }, "Update list saved")}>Save list</Button>}>
+          <p className="mb-3 text-sm text-slate-600">
+            One update per line ({poolLines(pool)} saved/entered). On every working day without an update you wrote yourself, one of these is picked
+            <b> at random</b> (never one used in the last 10 days) and submitted when the session ends. Each must be at least 50 characters.
+          </p>
+          <textarea className="input h-72 text-sm" spellCheck value={pool} onChange={(e) => setPool(e.target.value)}
+            placeholder="Attended the daily stand-up meeting and shared my progress with the team..." />
+          {poolShort(pool) > 0 && <p className="mt-1 text-xs text-amber-700">{poolShort(pool)} line(s) shorter than 50 characters.</p>}
         </Card>
 
         <Card title="AI rewriting">

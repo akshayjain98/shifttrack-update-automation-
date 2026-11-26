@@ -361,10 +361,14 @@ class AutomationService:
             upd = UpdateRepository(db).get_by_date(today)
             fallback = settings.fallback_update_text()
             if upd is None:
+                upd = UpdateService(db, self.cfg).ensure_from_pool(today)
+                if upd is not None:
+                    ctx.step("No update written today: picked one at random from your update list")
+            if upd is None:
                 if not fallback:
                     ctx.step(f"No update exists for {today} and no fallback text is configured")
-                    return JobResult(ExecutionStatus.failed, f"No update for {today}: write today's update in the dashboard "
-                                     "(or set a fallback text in Settings). The tracker was NOT stopped.")
+                    return JobResult(ExecutionStatus.failed, f"No update for {today}: write today's update, or add texts to "
+                                     "your update list in Settings. The tracker was NOT stopped.")
                 upd = UpdateService(db, self.cfg).create(update_date=today, yesterday_work="", today_plan="", blockers="",
                                                         final_content=fallback, form_values={})
                 ctx.step("No update written today: using your fallback update text")
@@ -374,9 +378,13 @@ class AutomationService:
                 return JobResult(ExecutionStatus.skipped, f"Today's update is '{upd.status.value}'; nothing to do")
             if not (upd.final_content or "").strip():
                 svc = UpdateService(db, self.cfg)
+                pooled = svc.pick_from_pool(today)
                 if upd.yesterday_work.strip() or upd.today_plan.strip():
                     gen = svc.generate_for(upd)
                     ctx.step(f"Generated update content ({gen.method})")
+                elif pooled:
+                    upd.final_content = pooled
+                    ctx.step("Today's update was empty: picked one at random from your update list")
                 elif fallback:
                     upd.final_content = fallback
                     ctx.step("Today's update was empty: using your fallback update text")
