@@ -77,6 +77,31 @@ Edit `.env`:
 
 ## 4. Start, logs, stop
 
+### Quick start (single command)
+
+```bash
+./run.sh                     # build if needed, start everything, wait until healthy
+./run.sh status              # service status
+./run.sh logs scheduler      # follow logs (omit the service for all)
+./run.sh stop                # stop (containers and data are kept)
+./run.sh mock                # safe trial against the local mock ShiftTrack
+./run.sh help                # all commands
+```
+
+**Start automatically on boot** (installs a systemd service, asks for sudo once):
+
+```bash
+./run.sh install-autostart
+systemctl status shifttrack-automation     # check it
+./run.sh uninstall-autostart               # undo
+```
+
+The service runs `./run.sh start --no-build` at every boot, before you log in. The machine still
+has to be on by the tracker start window (09:50). A start missed by more than 45 minutes is not
+done late.
+
+### Plain Docker Compose
+
 ```bash
 docker compose up -d --build        # first start: builds images, runs migrations, seeds the admin user
 docker compose ps                   # all services should be "Up" and backend "healthy"
