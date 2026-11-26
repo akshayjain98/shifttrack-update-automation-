@@ -84,7 +84,7 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
         <div className="text-sm">
           <div className="mb-2 font-medium text-slate-700">Today&apos;s plan ({status.start_window} start · {status.end_window} end)</div>
           {skipped ? (
-            <p className="text-slate-500">Not a work day (or skipped) - nothing will run today.</p>
+            <p className="text-slate-500">Not a work day (see the <Link className="underline" href="/calendar">calendar</Link>) - nothing will run today.</p>
           ) : !status.automation_enabled ? (
             <p className="text-slate-500">Automation is off. Turn it on to start and end the tracker automatically.</p>
           ) : plan.date ? (
@@ -119,6 +119,7 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
         <Button variant="ghost" onClick={go(async () => { await api.skipToday(status.workday_today); onChanged(); toast.success(status.workday_today ? "Today skipped (leave/holiday)" : "Today re-enabled"); })}>
           {status.workday_today ? "Skip today (leave)" : "Un-skip today"}
         </Button>
+        <Link href="/calendar"><Button variant="ghost">Calendar</Button></Link>
       </div>
 
       {(job.running || job.execution) && (

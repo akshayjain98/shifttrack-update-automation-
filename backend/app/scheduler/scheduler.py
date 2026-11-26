@@ -2,6 +2,9 @@
 
 Every day (on configured work days, unless the date is skipped) it plans:
 
+Which days run comes from the calendar: Mon-Fri + the 2nd/4th Saturday by default, with per-day
+overrides (start only, end only, both, none) set on the dashboard's Calendar page.
+
 * **start** - a random moment inside the start window (default 09:50-10:00 IST): Start Tracker
   (skipped if the tracker is already running).
 * **end**   - a random moment inside the end window (default 18:00-18:30 IST): write the daily
@@ -78,7 +81,7 @@ class SchedulerWorker:
                 "enabled": s.automation_enabled(),
                 "start_window": s.start_window(),
                 "end_window": s.end_window(),
-                "workday": s.is_workday(self.now().date()),
+                "day": s.day_plan(self.now().date()),
             }
             return conf, s.tracker_plan()
 
@@ -106,20 +109,21 @@ class SchedulerWorker:
                     plan["end_at"] = fresh["end_at"]
                 plan["windows"] = windows
                 self._save_plan(plan)
-            active = conf["enabled"] and conf["workday"]
+            day = conf["day"]
+            active = conf["enabled"] and (day["start"] or day["end"])
             for job_id in (START_JOB, END_JOB):
                 if job_id not in self._busy and self.scheduler.get_job(job_id):
                     self.scheduler.remove_job(job_id)
             if active:
-                self._schedule(plan)
+                self._schedule(plan, start=day["start"], end=day["end"])
             self._publish(plan, conf)
             return plan
 
-    def _schedule(self, plan: dict) -> None:
+    def _schedule(self, plan: dict, *, start: bool = True, end: bool = True) -> None:
         now = self.now()
         start_at = datetime.fromisoformat(plan["start_at"])
         end_at = datetime.fromisoformat(plan["end_at"])
-        if plan["start_status"] == "pending" and START_JOB not in self._busy:
+        if start and plan["start_status"] == "pending" and START_JOB not in self._busy:
             if start_at > now:
                 self.scheduler.add_job(self.run_start, DateTrigger(start_at), id=START_JOB)
             elif now - start_at <= START_GRACE:
@@ -127,7 +131,7 @@ class SchedulerWorker:
             else:
                 plan["start_status"] = "missed"
                 self._save_plan(plan)
-        if plan["end_status"] == "pending" and END_JOB not in self._busy:
+        if end and plan["end_status"] == "pending" and END_JOB not in self._busy:
             when = end_at if end_at > now else now + timedelta(seconds=10)
             cutoff = datetime.combine(date.fromisoformat(plan["date"]), END_CUTOFF, tzinfo=self.tz)
             if when > cutoff:
@@ -148,7 +152,8 @@ class SchedulerWorker:
                 "heartbeat": utcnow().isoformat(),
                 "next_run": min(next_runs) if next_runs else None,
                 "enabled": conf["enabled"],
-                "workday": conf["workday"],
+                "workday": conf["day"]["start"] or conf["day"]["end"],
+                "day": conf["day"],
             })
             db.commit()
 

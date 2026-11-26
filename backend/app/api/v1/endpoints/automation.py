@@ -88,11 +88,15 @@ def tracker_start(bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStar
 def skip_today(body: SkipTodayRequest, db: Session = Depends(get_db)) -> dict:
     """Leave / holiday: no automatic start or end today."""
     s = SettingsService(db)
-    today = local_today().isoformat()
-    dates = set(s.skip_dates())
-    dates.add(today) if body.skip else dates.discard(today)
-    s.update({"tracker_skip_dates": sorted(dates)})
+    d = local_today()
+    if body.skip:
+        s.set_day_override(d, False, False)
+    else:
+        s.set_day_override(d, None, None)
+        if d.isoformat() in s.skip_dates():
+            s.update({"tracker_skip_dates": [x for x in s.skip_dates() if x != d.isoformat()]})
     db.commit()
+    today = d.isoformat()
     return {"date": today, "skipped": body.skip}
 
 

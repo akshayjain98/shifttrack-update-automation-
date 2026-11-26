@@ -9,6 +9,7 @@ import { api } from "@/services/api";
 
 const NAV = [
   { href: "/", label: "Dashboard" },
+  { href: "/calendar", label: "Calendar" },
   { href: "/updates", label: "Updates" },
   { href: "/history", label: "History" },
   { href: "/settings", label: "Settings" },

@@ -22,6 +22,8 @@ K_MIN_MINUTES = "tracker_min_work_minutes"
 K_WORK_DAYS = "tracker_work_days"
 K_SKIP_DATES = "tracker_skip_dates"
 K_FALLBACK_TEXT = "fallback_update_text"
+K_SATURDAY_WEEKS = "tracker_saturday_weeks"   # which Saturdays of the month are working (1..5)
+K_DAY_OVERRIDES = "tracker_day_overrides"     # {"YYYY-MM-DD": {"start": bool, "end": bool}}
 # written by the scheduler / automation (read-only for the API)
 K_SCHEDULER_STATE = "scheduler_state"
 K_TRACKER_PLAN = "tracker_plan"
@@ -39,9 +41,12 @@ EDITABLE_KEYS = {
     K_WORK_DAYS,
     K_SKIP_DATES,
     K_FALLBACK_TEXT,
+    K_SATURDAY_WEEKS,
+    K_DAY_OVERRIDES,
 }
 
 DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5]  # ISO weekdays, Monday = 1
+DEFAULT_SATURDAY_WEEKS = [2, 4]     # 2nd and 4th Saturday of the month are working days
 
 
 class SettingsService:
@@ -101,8 +106,43 @@ class SettingsService:
     def fallback_update_text(self) -> str:
         return str(self.repo.get(K_FALLBACK_TEXT) or "")
 
+    def saturday_weeks(self) -> list[int]:
+        v = self.repo.get(K_SATURDAY_WEEKS)
+        return list(DEFAULT_SATURDAY_WEEKS if v is None else v)
+
+    def day_overrides(self) -> dict[str, dict]:
+        return dict(self.repo.get(K_DAY_OVERRIDES) or {})
+
+    def default_working(self, d: date) -> bool:
+        """The standing rule: work days (Mon-Fri) + the configured Saturdays of the month."""
+        if d.isoweekday() == 6 and 6 not in self.work_days():
+            return ((d.day - 1) // 7 + 1) in self.saturday_weeks()
+        return d.isoweekday() in self.work_days()
+
+    def day_plan(self, d: date, *, overrides: dict | None = None) -> dict:
+        """What the automation does on a date: {"start": bool, "end": bool, "source": ...}."""
+        ov = (self.day_overrides() if overrides is None else overrides).get(d.isoformat())
+        if ov is not None:
+            return {"start": bool(ov.get("start")), "end": bool(ov.get("end")), "source": "override"}
+        if d.isoformat() in self.skip_dates():
+            return {"start": False, "end": False, "source": "skipped"}
+        on = self.default_working(d)
+        return {"start": on, "end": on, "source": "default"}
+
     def is_workday(self, d: date) -> bool:
-        return d.isoweekday() in self.work_days() and d.isoformat() not in self.skip_dates()
+        p = self.day_plan(d)
+        return p["start"] or p["end"]
+
+    def set_day_override(self, d: date, start: bool | None, end: bool | None) -> None:
+        """start/end None -> remove the override (back to the standing rule)."""
+        ov = self.day_overrides()
+        if start is None and end is None:
+            ov.pop(d.isoformat(), None)
+        else:
+            base = self.day_plan(d, overrides=ov)  # merge with what the day currently does
+            ov[d.isoformat()] = {"start": base["start"] if start is None else start,
+                                 "end": base["end"] if end is None else end}
+        self.repo.set(K_DAY_OVERRIDES, ov)
 
     def scheduler_state(self) -> dict:
         return self.repo.get(K_SCHEDULER_STATE) or {}
@@ -131,6 +171,14 @@ class SettingsService:
             if any(d < 1 or d > 7 for d in days):
                 raise ValueError("Work days are ISO weekdays 1 (Mon) .. 7 (Sun)")
             changes[K_WORK_DAYS] = days
+        if K_SATURDAY_WEEKS in changes:
+            weeks = sorted({int(w) for w in changes[K_SATURDAY_WEEKS]})
+            if any(w < 1 or w > 5 for w in weeks):
+                raise ValueError("Saturday weeks are 1..5")
+            changes[K_SATURDAY_WEEKS] = weeks
+        if K_DAY_OVERRIDES in changes:
+            changes[K_DAY_OVERRIDES] = {date.fromisoformat(k).isoformat(): {"start": bool(v.get("start")), "end": bool(v.get("end"))}
+                                        for k, v in dict(changes[K_DAY_OVERRIDES]).items()}
         if K_SKIP_DATES in changes:
             changes[K_SKIP_DATES] = sorted({date.fromisoformat(str(d)).isoformat() for d in changes[K_SKIP_DATES]})
         if K_FALLBACK_TEXT in changes:

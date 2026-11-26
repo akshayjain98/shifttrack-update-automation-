@@ -74,7 +74,7 @@ export default function SettingsPage() {
           </div>
           <p className="mt-2 text-xs text-slate-500">A new random moment is picked inside each window every day. The session is only ended once ShiftTrack shows at least the minimum tracked time; if it is not reached at the planned end, the end moves to when it will be (plus 1-4 random minutes).</p>
           <div className="mt-4">
-            <span className="label">Work days</span>
+            <span className="label">Work days <span className="font-normal text-slate-500">(Saturday here = every Saturday; for 2nd/4th Saturdays leave it off and use the Calendar page)</span></span>
             <div className="flex flex-wrap gap-2">
               {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => {
                 const n = i + 1, on = tk.days.includes(n);
@@ -87,7 +87,7 @@ export default function SettingsPage() {
           </div>
           <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
-              <label className="label" htmlFor="skip">Skip dates (leave / holidays), comma separated YYYY-MM-DD</label>
+              <label className="label" htmlFor="skip">Extra skip dates (easier: click a day on the Calendar page)</label>
               <input id="skip" className="input font-mono" value={tk.skip} onChange={(e) => setTk({ ...tk, skip: e.target.value })} placeholder="2026-12-25, 2026-12-31" />
             </div>
             <div>

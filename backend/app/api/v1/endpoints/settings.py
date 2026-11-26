@@ -30,6 +30,7 @@ def _out(s: SettingsService) -> SettingsOut:
         tracker_end_window=s.end_window(),
         tracker_min_work_minutes=s.min_work_minutes(),
         tracker_work_days=s.work_days(),
+        tracker_saturday_weeks=s.saturday_weeks(),
         tracker_skip_dates=s.skip_dates(),
         fallback_update_text=s.fallback_update_text(),
         ai_consent=s.ai_consent(),

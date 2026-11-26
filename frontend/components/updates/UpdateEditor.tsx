@@ -59,9 +59,13 @@ export function UpdateEditor({ id }: { id: string | null }) {
           const prev = await api.history(`?update_id=${id}&limit=1&execution_type=fill`);
           if (prev.items[0]) setLastPreview(await api.execution(prev.items[0].id));
         } else {
-          const existing = await api.todayUpdate();
-          if (existing) return router.replace(`/updates/${existing.id}`);
-          setDraft({ update_date: todayIn(s.timezone), yesterday_work: "", today_plan: "", blockers: "", final_content: "", form_values: {} });
+          const wanted = new URLSearchParams(window.location.search).get("date");
+          const date = wanted && /^\d{4}-\d{2}-\d{2}$/.test(wanted) ? wanted : todayIn(s.timezone);
+          if (date === todayIn(s.timezone)) {
+            const existing = await api.todayUpdate();
+            if (existing) return router.replace(`/updates/${existing.id}`);
+          }
+          setDraft({ update_date: date, yesterday_work: "", today_plan: "", blockers: "", final_content: "", form_values: {} });
         }
       } catch (e) {
         toast.error(e);

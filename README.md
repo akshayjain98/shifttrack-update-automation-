@@ -165,7 +165,13 @@ a screenshot, and never submits.
      retries until you check ShiftTrack and click **Record result**.
 * **Manually:** the update page has **Approve & end session**, with the same 8h 30m rule. The dashboard
   has **Check now**, **Start tracker now** and **Skip today (leave)**.
-* **Leave / holidays:** **Skip today** on the dashboard, or add the dates in Settings. Choose your work
+* **Calendar page:** the month view shows, for every day, whether the tracker will **▶ start** and
+  **■ end**. The default rule is Mon–Fri plus the **2nd and 4th Saturdays**; the 1st, 3rd and 5th
+  Saturdays and all Sundays are off (toggle which Saturdays at the top of the page). Click a day to set
+  start only, end only, both (working day) or neither (leave), or reset it to the default. You can also
+  **write that day's update in advance**: it is used automatically when the session ends that day.
+* **Leave / holidays:** click the day on the Calendar and choose **Day off / leave**, or use **Skip
+  today** on the dashboard. Choose your work
   days in Settings (Mon–Fri by default; add Saturday if you work alternate Saturdays and skip the off
   ones).
 
@@ -195,6 +201,7 @@ GET  /api/v1/updates/today        GET|PUT|DELETE /api/v1/updates/{id}
 POST /api/v1/updates/generate     POST /api/v1/updates/{id}/approve | /revoke-approval
 POST /api/v1/automation/login | /inspect-form | /fill | /run | /clear-session
 POST /api/v1/automation/tracker/check | /tracker/start | /tracker/skip-today {"skip": bool}
+GET  /api/v1/calendar?month=YYYY-MM     PUT /api/v1/calendar/{YYYY-MM-DD} {"start"?: bool, "end"?: bool, "reset"?: bool}
 POST /api/v1/automation/submit/{update_id}
 POST /api/v1/automation/verify/{update_id}   {"submitted": true|false}
 GET  /api/v1/automation/status

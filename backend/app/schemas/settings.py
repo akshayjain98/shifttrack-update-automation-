@@ -12,6 +12,7 @@ class SettingsOut(BaseModel):
     tracker_end_window: str
     tracker_min_work_minutes: int
     tracker_work_days: list[int]
+    tracker_saturday_weeks: list[int]
     tracker_skip_dates: list[str]
     fallback_update_text: str
     ai_consent: bool
@@ -39,6 +40,7 @@ class SettingsUpdate(BaseModel):
     tracker_end_window: str | None = Field(default=None, max_length=20)
     tracker_min_work_minutes: int | None = None
     tracker_work_days: list[int] | None = None
+    tracker_saturday_weeks: list[int] | None = None
     tracker_skip_dates: list[str] | None = Field(default=None, max_length=400)
     fallback_update_text: str | None = Field(default=None, max_length=2000)
     ai_consent: bool | None = None

@@ -58,7 +58,7 @@ def test_enabled_workday_schedules_start_and_end(db):
 def test_weekend_and_skipped_dates_do_nothing(db):
     SettingsService(db).update({"automation_enabled": True, "tracker_skip_dates": ["2026-11-27"]})
     db.commit()
-    w = _worker_at(datetime(2026, 11, 28, 8, 0, tzinfo=TZ))  # Saturday, not a work day
+    w = _worker_at(datetime(2026, 11, 21, 8, 0, tzinfo=TZ))  # 3rd Saturday, not a work day
     w.sync()
     assert w.scheduler.get_job(START_JOB) is None
     w = _worker_at(datetime(2026, 11, 27, 8, 0, tzinfo=TZ))  # skipped (leave)
