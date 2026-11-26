@@ -94,7 +94,7 @@ export function UpdateEditor({ id }: { id: string | null }) {
   if (!draft) return <p className="text-sm text-slate-500">Loading…</p>;
 
   const set = <K extends keyof Draft>(k: K, v: Draft[K]) => setDraft({ ...draft, [k]: v });
-  const formKeys = Object.keys(settings?.default_form_values || {});
+  const formKeys = ["client_chat", "hours"];
   const contentLen = draft.final_content.trim().length;
   const isToday = draft.update_date === todayIn(tz);
 
@@ -212,7 +212,7 @@ export function UpdateEditor({ id }: { id: string | null }) {
           </div>
         </Card>
 
-        <Card title="2. Review & edit">
+        <Card title="2. Review & edit (sent as the Work Update)">
           {generated && (
             <details className="mb-4 rounded-lg border border-slate-200 bg-slate-50 p-3 text-sm">
               <summary className="cursor-pointer font-medium text-slate-700">Generated preview <span className="text-xs text-slate-500">({generated.method})</span></summary>
@@ -232,16 +232,16 @@ export function UpdateEditor({ id }: { id: string | null }) {
                     value={draft.form_values[k] || ""} onChange={(e) => set("form_values", { ...draft.form_values, [k]: e.target.value })} />
                 </div>
               ))}
-              <p className="col-span-2 text-xs text-slate-500">Empty fields use the defaults from Settings.</p>
+              <p className="col-span-2 text-xs text-slate-500">Client chat is optional. Hours is only asked by ShiftTrack for Billable sessions.</p>
             </div>
           )}
 
           {!locked && (
             <div className="mt-5 flex flex-wrap gap-2">
               <Button variant="secondary" onClick={saveDraft} loading={busy === "save"} disabled={!dirty && !!update}>Save draft</Button>
-              <Button variant="secondary" onClick={fillPreview} loading={busy === "fill" || (job.running && job.execution?.execution_type === "fill")} disabled={job.running || contentLen === 0 || !settings?.shifttrack_configured}>Fill form (preview)</Button>
+              <Button variant="secondary" onClick={fillPreview} loading={busy === "fill" || (job.running && job.execution?.execution_type === "fill")} disabled={job.running || contentLen === 0 || !settings?.shifttrack_configured}>Preview End Session form</Button>
               {update?.status !== "approved" && <Button variant="secondary" onClick={approveOnly} loading={busy === "approve"} disabled={contentLen < MIN_CONTENT}>Approve</Button>}
-              <Button variant="success" onClick={() => setConfirm("submit")} disabled={job.running || submitBlockers.length > 0}>Approve &amp; submit</Button>
+              <Button variant="success" onClick={() => setConfirm("submit")} disabled={job.running || submitBlockers.length > 0}>Approve &amp; end session</Button>
             </div>
           )}
           {!locked && submitBlockers.length > 0 && <ul className="mt-2 list-inside list-disc text-xs text-slate-500">{submitBlockers.map((b) => <li key={b}>{b}</li>)}</ul>}
@@ -255,10 +255,10 @@ export function UpdateEditor({ id }: { id: string | null }) {
       )}
 
       <ConfirmDialog
-        open={confirm === "submit"} title="Submit to ShiftTrack?" confirmLabel="Approve & submit" variant="success"
+        open={confirm === "submit"} title="End the ShiftTrack session now?" confirmLabel="Approve & end session" variant="success"
         loading={busy === "submit"} onCancel={() => setConfirm(null)} onConfirm={approveAndSubmit}
         message={<>
-          <p className="mb-2">This approves the text below and submits it to ShiftTrack for <b>{draft.update_date}</b>. The result is only reported as successful after ShiftTrack confirms it.</p>
+          <p className="mb-2">This approves the text below, submits it as your work update and <b>ends your ShiftTrack tracker session</b> (clock-out) for <b>{draft.update_date}</b>. It is refused if less than the minimum work time is tracked. Success is only reported after ShiftTrack confirms it.</p>
           <pre className="max-h-48 overflow-auto whitespace-pre-wrap rounded bg-slate-50 p-2 text-xs">{draft.final_content}</pre>
           {!lastPreview && <p className="mt-2 text-amber-700">Tip: you have not previewed the filled form for this update yet.</p>}
         </>}

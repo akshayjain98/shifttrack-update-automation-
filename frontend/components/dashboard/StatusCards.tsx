@@ -46,8 +46,8 @@ export function StatusCards({ status, today, lastSubmitted }: { status: Automati
       <Tile label="Last successful submission" foot={lastSubmitted ? lastSubmitted.update_date : undefined}>
         {lastSubmitted ? formatDateTime(lastSubmitted.submitted_at, tz) : <span className="text-slate-500">None yet</span>}
       </Tile>
-      <Tile label="Next scheduled run" foot={status ? `${status.daily_schedule} · scheduler ${status.scheduler_alive ? "online" : "offline"}` : undefined}>
-        {status?.schedule_enabled ? formatDateTime(status.next_scheduled_run, tz) : <span className="text-slate-500">Schedule disabled</span>}
+      <Tile label="Next automatic action" foot={status ? `scheduler ${status.scheduler_alive ? "online" : "offline"}` : undefined}>
+        {status?.automation_enabled ? formatDateTime(status.next_scheduled_run, tz) : <span className="text-slate-500">Automation off</span>}
       </Tile>
     </div>
   );

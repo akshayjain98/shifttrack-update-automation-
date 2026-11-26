@@ -15,7 +15,7 @@ export type ExecutionStatus =
   | "manual_intervention_required"
   | "skipped";
 
-export type ExecutionType = "login" | "inspect" | "fill" | "submit" | "run" | "scheduled";
+export type ExecutionType = "login" | "inspect" | "fill" | "submit" | "run" | "scheduled" | "tracker_start" | "tracker_check";
 
 export interface DailyUpdate {
   id: string;
@@ -74,17 +74,50 @@ export interface AutomationStatus {
   auto_submit_env: boolean;
   auto_submit_effective: boolean;
   mapping_verified: boolean;
-  schedule_enabled: boolean;
-  daily_schedule: string;
+  automation_enabled: boolean;
+  workday_today: boolean;
+  start_window: string;
+  end_window: string;
+  min_work_minutes: number;
   timezone: string;
+  tracker: Partial<TrackerState>;
+  plan: Partial<TrackerPlan>;
   next_scheduled_run: string | null;
   scheduler_heartbeat: string | null;
   scheduler_alive: boolean;
 }
 
+export interface TrackerState {
+  is_running: boolean;
+  is_paused: boolean;
+  status: string;
+  started_at: string | null;
+  first_start_at: string | null;
+  tracked_minutes: number;
+  billing_type: string | null;
+  checked_at: string;
+}
+
+export interface TrackerPlan {
+  date: string;
+  start_at: string;
+  end_at: string;
+  start_status: string;
+  end_status: string;
+  end_attempts: number;
+  notes: string[];
+  start_execution_id?: string | null;
+  end_execution_id?: string | null;
+}
+
 export interface AppSettings {
-  schedule_enabled: boolean;
-  daily_schedule: string;
+  automation_enabled: boolean;
+  tracker_start_window: string;
+  tracker_end_window: string;
+  tracker_min_work_minutes: number;
+  tracker_work_days: number[];
+  tracker_skip_dates: string[];
+  fallback_update_text: string;
   ai_consent: boolean;
   field_mapping: Record<string, unknown>;
   field_mapping_verified: boolean;

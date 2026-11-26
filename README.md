@@ -1,8 +1,13 @@
 # ShiftTrack Daily Update Automation
 
-A self-hosted tool that turns rough daily notes into a clean work update and fills it into
-[ShiftTrack](https://shifttrack.in/). It submits only after you approve, and it reports success only
-when ShiftTrack confirms it.
+A self-hosted tool that runs your [ShiftTrack](https://shifttrack.in/) day:
+
+* **starts the Time Tracker** at a random moment between **09:50 and 10:00 IST** (your project, Non-Billable)
+* turns your rough notes into a clean **work update**
+* **ends the session** (submits the work update) at a random moment between **18:00 and 18:30 IST**, but
+  **never before 8h 30m is tracked**. If it isn't reached yet, the end waits until it is.
+
+Success is reported only when ShiftTrack confirms it.
 
 ```
  Next.js dashboard ──► FastAPI backend ──► PostgreSQL
@@ -23,29 +28,21 @@ when ShiftTrack confirms it.
 
 ---
 
-## 1. What was verified on the real ShiftTrack (and what wasn't)
+## 1. How ShiftTrack works (verified on the live site)
 
-ShiftTrack is a React (MUI) single-page app. Before writing any automation I checked the following:
+* **Login:** `#email` ("Email or Employee ID"), `#password`, "Keep me signed in", "Sign In".
+* **Daily work update = End Session.** Click the timer icon in the header to open the **Time Tracker**
+  drawer, click **■ Stop**, and the **End Session** form appears: "Work Update (min 50 chars)" and
+  "Client Chat", plus "Billable Hours" for billable sessions. **Submit sends the update and ends the
+  tracker session (clock-out)**. API: `POST /v2/work-update/web-tracker-update`.
+* **Start:** in the same drawer, click **▶**, pick the project, choose Billable or Non-Billable (with a
+  "Reason for Non-Billable" if ShiftTrack asks), then click **Start Tracker**.
+  API: `POST /v2/work-update/web-tracker`.
+* **Live state:** `GET /v2/work-update/web-tracker`, the same request ShiftTrack's own timer uses.
+  "Tracked time" is computed exactly the way ShiftTrack's timer computes it.
 
-* **Login page: checked on the live site.** I rendered `https://shifttrack.in/login` in Playwright.
-  It has `input#email` ("Email or Employee ID"), `input#password`, a "Keep me signed in" checkbox and
-  a "Sign In" submit button. The public bundle has no CAPTCHA or SSO on login.
-* **Work-update form: taken from ShiftTrack's public JavaScript bundle.** It has these fields:
-  *Work* = Project | Learning, *Type* = Billable | Non-Billable, Project / Skill selects, *Hours*, a
-  free-text update with a **50-character minimum** (`#update`), optional *Client Chat*, the API path
-  `/work-update`, and the success toast "Work update added Successfully".
-* **Not verified: the page and button that open this form for an employee after login.** Seeing them
-  needs real credentials. The default mapping guesses an "Add Work Update" button on the dashboard.
-
-So the form **field mapping** is configuration, not code, and it ships **unverified**. While it is
-unverified, **every submission (manual or automatic) is refused**. Section 6 covers the one-time
-verification.
-
-> ShiftTrack's update is one free-text field, not separate Yesterday/Today/Blockers fields. The
-> dashboard keeps your notes in those three sections and sends the combined final text to the
-> update field. Hours, project and work type come from per-update values or from defaults in Settings.
-
----
+Everything above is held in the editable **field mapping** (Settings), so a ShiftTrack UI change
+means editing JSON, not code.
 
 ## 2. Prerequisites
 
@@ -70,8 +67,9 @@ Edit `.env`:
 | `ADMIN_USERNAME` / `ADMIN_PASSWORD` | The dashboard login, created on first start and stored as an Argon2 hash. Change it later under Settings. |
 | `SHIFTTRACK_USERNAME` / `SHIFTTRACK_PASSWORD` | Your ShiftTrack email or employee ID, and password. They are read only from `.env`, never written to the database, logs or API responses. |
 | `POSTGRES_PASSWORD` + `DATABASE_URL` | Use the same password in both. |
-| `AUTO_SUBMIT` | `false` by default. Section 8 explains how it works. |
-| `DAILY_SCHEDULE` | Cron in `APP_TIMEZONE`. The default `0 17 * * 1-5` means 5 PM on weekdays. You can change it in the dashboard. |
+| `AUTO_SUBMIT` | `true` means End Session happens automatically. `false` means the end time only prepares a preview and waits for your approval. |
+| `TRACKER_START_WINDOW` / `TRACKER_END_WINDOW` | The random daily windows, by default `09:50-10:00` and `18:00-18:30`. You can change them in the dashboard. |
+| `TRACKER_MIN_WORK_MINUTES` | Default `510` (8h 30m). The session is never ended before this much time is tracked. |
 | `NEXT_PUBLIC_API_URL`, `CORS_ORIGINS` | Change these only if you serve the app on another host or port. The API URL is built into the frontend, so rebuild after changing it. |
 | `AI_*` | Optional, see section 7. |
 
@@ -131,81 +129,57 @@ docker compose up -d
 > pointing at the real ShiftTrack. To start completely clean, run `docker compose down -v`, which
 > **deletes all data**.
 
-## 6. Connect to the real ShiftTrack (one-time verification)
+## 6. First-time setup in the dashboard
 
-1. **Dashboard → Test connection / login.** Chromium logs in with the `.env` credentials and stores
-   the session encrypted in the `appdata` volume. The result appears with a screenshot.
-   * If ShiftTrack shows a CAPTCHA, OTP or other human check, the run stops with status
-     `manual_intervention_required`. The tool never tries to bypass these checks. Sign in once in a
-     normal browser (and use "Keep me signed in"), then try again.
-2. **Dashboard → Inspect daily update form.** The tool logs in, records every control and button on
-   the landing page, runs the configured navigation, then records the form. It takes two screenshots.
-   The result lists:
-   * buttons and links that look like the work-update entry point (`update_navigation_candidates`)
-   * every form control with its id, name, label, role and whether it is required
-   * suggested mapping entries
-3. **Settings → Field mapping.** Adjust the JSON to match what the inspection found. You'll usually
-   change the `navigation` steps and maybe a few locators. Each locator is a list of candidates, and
-   the first one that is visible wins:
-   ```json
-   {"candidates": [{"css": "textarea#update"}, {"role": "button", "name": "Add Work Update"},
-                   {"label": "Hours", "exact": true}, {"placeholder": "Work update"}]}
-   ```
-   Field types: `text`, `textarea`, `select`, `mui_select` (click, then pick a `role=option`),
-   `autocomplete`, `radio` (picked by its label), `checkbox`, `date` (`date_mode`: fill, verify or
-   skip). Field sources: `content`, `date`, `form_value`, `literal`. A `when` condition shows a field
-   only for one value of another field (for example, Project vs Learning).
-4. **Settings → Default form values.** Set `project` (or `skill`), `hours` and the others. Project and
-   skill must match the option text in ShiftTrack **exactly**.
-5. Create today's update, then click **Fill form (preview)**. The form is filled and read back, and a
-   screenshot is saved. **Nothing is submitted.**
-6. If the screenshot looks right, click **Settings → Mark as verified**. Changing the mapping later
-   resets this flag automatically.
+1. Sign in at http://localhost:3000.
+2. **Dashboard → Diagnostics → Test connection / login.** This should show *connected*.
+3. **Settings → Default ShiftTrack form values:**
+   * `project`: part of your project's name as shown in the tracker's project list, for example `Manoj`
+   * `billing_type`: `Non-Billable` or `Billable`
+   * `non_billable_reason`: needed only if ShiftTrack asks for a reason when you start
+4. **Settings → Tracker automation:** check the windows, the minimum hours, your work days and any
+   leave dates. Then tick **Start and end my ShiftTrack tracker automatically**. You can also flip this
+   on the dashboard ("Daily automation ON").
+5. Optional: set a **fallback update text** (your own words). It is used only on days when you didn't
+   write an update. If it's empty and there's no update, the session is **not** ended and the dashboard
+   warns you.
+
+The field mapping already matches the verified live flow. While the tracker is running, you can
+check it at any time with **Preview End Session form** on an update. That fills the real form, takes
+a screenshot, and never submits.
 
 ## 7. Daily use
 
-1. **Updates → New update.** Write rough notes, one item per line.
-2. **Generate update.**
-   * By default (`AI_ENABLED=false`), a deterministic formatter only fixes bullets, capitalisation and
-     punctuation. It never adds or removes items.
-   * With `AI_ENABLED=true`, `AI_PROVIDER` set to `anthropic` or `openai` (`openai` covers any
-     OpenAI-compatible endpoint, such as Ollama through `AI_BASE_URL`), plus `AI_MODEL` and
-     `AI_API_KEY`, **and** consent granted under Settings → AI rewriting, an LLM rewrites the notes.
-     Its prompt forbids inventing or exaggerating work. If the call fails or the output is malformed,
-     it falls back to the deterministic formatter. Without that consent, no notes leave your machine.
-3. Edit the **final content**. ShiftTrack needs at least 50 characters.
-4. **Fill form (preview)** to see exactly what will be entered (optional, but recommended).
-5. **Approve & submit**, then confirm. Before clicking Submit, the backend checks all of these:
-   * the update is approved, and the content hasn't changed since approval (any edit revokes it)
-   * the mapping is verified
-   * the update date is **today** in `APP_TIMEZONE`, because ShiftTrack records the current day
-   * no other submission is running or already done for that date (a unique date in the database, a
-     row lock, and a PostgreSQL advisory lock so the API and scheduler can never drive two browsers
-     for the account at once)
-   * every required field has a value, and what the form shows matches what was entered
-   * optionally, ShiftTrack doesn't already list an entry for the date (`duplicate_check` in the mapping)
-6. **How success is decided.** A click is not enough. The update counts as submitted only if
-   ShiftTrack answers the matching `/work-update` request with HTTP 2xx, or shows the success message.
-   * HTTP 4xx/5xx → **failed**. You can retry.
-   * No evidence either way → **needs verification**. Retrying is blocked until you check ShiftTrack
-     and click **Record result** on the update.
+* **Morning (automatic):** at a random moment in 09:50–10:00 the tracker is started. If you already
+  started it yourself, or from the desktop app, nothing happens. A start missed by more than 45 minutes
+  (for example, the machine was off) is *not* done late.
+* **During the day:** open **Updates → New update** (or the dashboard's *Write today's update*). Write
+  rough notes, click **Generate update**, and edit the final text (at least 50 characters).
+  **Approve** it, or leave it. With `AUTO_SUBMIT=true` the scheduler approves it at the end time.
+* **Evening (automatic):** at a random moment in 18:00–18:30 the scheduler:
+  1. reads the live tracker. If **less than 8h 30m** is tracked, nothing is clicked, and the end is
+     re-planned for when it will be reached, plus 1–4 random minutes. Retries stop at 23:30.
+  2. opens End Session, fills the work update, reads it back and takes a screenshot
+  3. clicks Submit. It reports success only on ShiftTrack's HTTP 2xx for `/web-tracker-update`.
+     A server error counts as failed, and no evidence counts as **needs verification**, which blocks
+     retries until you check ShiftTrack and click **Record result**.
+* **Manually:** the update page has **Approve & end session**, with the same 8h 30m rule. The dashboard
+  has **Check now**, **Start tracker now** and **Skip today (leave)**.
+* **Leave / holidays:** **Skip today** on the dashboard, or add the dates in Settings. Choose your work
+  days in Settings (Mon–Fri by default; add Saturday if you work alternate Saturdays and skip the off
+  ones).
 
-## 8. Scheduling and automatic submission
+Everything is recorded in **History** (steps, screenshots, verification evidence), and the dashboard's
+**ShiftTrack tracker** card shows the live tracked time, today's plan and any notes.
 
-On each scheduled run, the scheduler:
+## 8. Safety rules (enforced in code)
 
-1. takes today's update (it skips if there is none; it never invents content)
-2. generates the final text if it's still empty
-3. then, depending on the settings:
-   * **`AUTO_SUBMIT=false` (default):** fills the form for a preview, sets the status to
-     `pending_approval`, and **waits for you**
-   * **`AUTO_SUBMIT=true` and mapping verified:** submits and verifies automatically
-
-Turn the schedule on or off, and change the cron, from the dashboard or Settings. The scheduler
-re-reads them every minute and publishes a heartbeat and the next run time, which the dashboard shows.
-
-To run the same pipeline immediately, use **Dashboard → Run today's pipeline now** or
-`POST /api/v1/automation/run`.
+* The session is never ended with less than the minimum tracked time.
+* Only today's update can be submitted, and only once (unique per date, plus a row lock). One browser
+  session at a time, through a PostgreSQL advisory lock shared by the API and the scheduler.
+* No update and no fallback text means the session is not ended.
+* An uncertain outcome blocks any retry until you record what ShiftTrack shows.
+* The tracker is never started twice, and never started after today's session is already COMPLETED.
 
 ## 9. API
 
@@ -220,6 +194,7 @@ POST /api/v1/updates              GET  /api/v1/updates[?status=&limit=&offset=]
 GET  /api/v1/updates/today        GET|PUT|DELETE /api/v1/updates/{id}
 POST /api/v1/updates/generate     POST /api/v1/updates/{id}/approve | /revoke-approval
 POST /api/v1/automation/login | /inspect-form | /fill | /run | /clear-session
+POST /api/v1/automation/tracker/check | /tracker/start | /tracker/skip-today {"skip": bool}
 POST /api/v1/automation/submit/{update_id}
 POST /api/v1/automation/verify/{update_id}   {"submitted": true|false}
 GET  /api/v1/automation/status
@@ -247,9 +222,12 @@ The suite covers:
 * security and config validation
 * the API (auth, CSRF, CRUD, approval rules, submit preconditions, settings that must not leak secrets)
 * database integration (migrations, unique date, advisory lock)
-* Playwright end-to-end: login, session reuse, wrong password, OTP pause, inspection, a fill that never
-  submits, verified submit, duplicate blocking, server rejection, the uncertain outcome
-* the scheduler (cron/timezone, disabled, waits for approval, auto-submit once a day only)
+* Playwright end-to-end against a mock of the real Time Tracker drawer: login, session reuse, wrong
+  password, OTP pause, inspection, a preview that never submits, verified End Session, duplicate
+  blocking, server rejection, the uncertain outcome, billable hours
+* the tracker (live-state parsing, start with project and type, non-billable reason)
+* the 8h 30m rule (refused and re-planned, then ends once reached)
+* the scheduler (random times inside the windows, stable plan, weekends and skipped dates, missed starts, full day)
 
 ## 11. Security notes
 
@@ -269,10 +247,12 @@ The suite covers:
 
 | Symptom | Fix |
 |---|---|
-| Backend exits at start with a validation error | Read `docker compose logs backend`. It is usually `APP_SECRET_KEY` or `ADMIN_PASSWORD` (12+ characters), or an invalid `DAILY_SCHEDULE`. |
+| Backend exits at start with a validation error | Read `docker compose logs backend`. It is usually `APP_SECRET_KEY` or `ADMIN_PASSWORD` (12+ characters), or an invalid `TRACKER_*_WINDOW`. |
 | `password authentication failed` | `POSTGRES_PASSWORD` and `DATABASE_URL` don't match. If the volume was created with an old password, update `DATABASE_URL` or run `docker compose down -v` (this **deletes data**). |
 | Dashboard shows network errors | `NEXT_PUBLIC_API_URL` must be reachable **from your browser**, and `CORS_ORIGINS` must contain the dashboard origin. Rebuild the frontend after changing them. |
 | `Could not find … (tried: …)` | The ShiftTrack UI changed or the mapping is wrong. Run **Inspect form** and update the locators. |
+| Start failed: "requires a Reason for Non-Billable" | Set `non_billable_reason` in Settings → Default form values. |
+| End keeps being re-planned | Less than the minimum is tracked (breaks/pauses don't count). See the notes on the dashboard tracker card. |
 | `manual_intervention_required` | ShiftTrack wants a CAPTCHA or OTP. Sign in by hand once with "Keep me signed in", or wait, then retry. |
 | Login keeps failing after a password change | Update `.env`, run `docker compose up -d`, then **Clear stored ShiftTrack session**. |
 | Status `needs_verification` | Check ShiftTrack, then open the update and click **Record result**. |

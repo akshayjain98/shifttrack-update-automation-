@@ -116,6 +116,7 @@ def test_end_without_update_or_fallback_leaves_tracker_running(db, mock_state, v
     mock_state.reset_tracker(running_minutes=520)
     cfg = get_settings().model_copy(update={"auto_submit": True})
     w = SchedulerWorker(svc=AutomationService(cfg))
+    w.sync()
     w.run_end()
     db.expire_all()
     plan = SettingsService(db).tracker_plan()

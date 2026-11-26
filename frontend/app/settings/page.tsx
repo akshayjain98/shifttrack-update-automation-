@@ -10,7 +10,7 @@ import type { AppSettings } from "@/types";
 export default function SettingsPage() {
   const toast = useToast();
   const [s, setS] = useState<AppSettings | null>(null);
-  const [cron, setCron] = useState("");
+  const [tk, setTk] = useState({ start: "", end: "", minH: "8.5", days: [] as number[], skip: "", fallback: "" });
   const [mappingText, setMappingText] = useState("");
   const [defaults, setDefaults] = useState<[string, string][]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -19,7 +19,8 @@ export default function SettingsPage() {
 
   const hydrate = (x: AppSettings) => {
     setS(x);
-    setCron(x.daily_schedule);
+    setTk({ start: x.tracker_start_window, end: x.tracker_end_window, minH: String(x.tracker_min_work_minutes / 60),
+      days: x.tracker_work_days, skip: x.tracker_skip_dates.join(", "), fallback: x.fallback_update_text });
     setMappingText(JSON.stringify(x.field_mapping, null, 2));
     setDefaults(Object.entries(x.default_form_values));
   };
@@ -52,23 +53,63 @@ export default function SettingsPage() {
     <>
       <PageHeader title="Settings" subtitle="Secrets and credentials live only in .env and are never shown here" />
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card title="Schedule">
-          <label className="mb-3 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={s.schedule_enabled} onChange={(e) => save("sched", { schedule_enabled: e.target.checked })} />
-            Run the daily pipeline automatically
+        <Card title="Tracker automation" className="lg:col-span-2">
+          <label className="mb-4 flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={s.automation_enabled} onChange={(e) => save("auto", { automation_enabled: e.target.checked })} />
+            <span><b>Start and end my ShiftTrack tracker automatically</b> on work days</span>
           </label>
-          <label className="label" htmlFor="cron">Cron expression ({s.timezone})</label>
-          <div className="flex gap-2">
-            <input id="cron" className="input font-mono" value={cron} onChange={(e) => setCron(e.target.value)} />
-            <Button variant="secondary" loading={busy === "cron"} disabled={cron === s.daily_schedule} onClick={() => save("cron", { daily_schedule: cron })}>Save</Button>
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            <div>
+              <label className="label" htmlFor="sw">Start between ({s.timezone})</label>
+              <input id="sw" className="input font-mono" value={tk.start} onChange={(e) => setTk({ ...tk, start: e.target.value })} placeholder="09:50-10:00" />
+            </div>
+            <div>
+              <label className="label" htmlFor="ew">End between</label>
+              <input id="ew" className="input font-mono" value={tk.end} onChange={(e) => setTk({ ...tk, end: e.target.value })} placeholder="18:00-18:30" />
+            </div>
+            <div>
+              <label className="label" htmlFor="mh">Minimum tracked hours before ending</label>
+              <input id="mh" type="number" step="0.25" min="0" max="16" className="input" value={tk.minH} onChange={(e) => setTk({ ...tk, minH: e.target.value })} />
+            </div>
           </div>
-          <p className="mt-2 text-xs text-slate-500">minute hour day month weekday. Default <code>0 17 * * 1-5</code> = 5 PM, Monday–Friday.</p>
+          <p className="mt-2 text-xs text-slate-500">A new random moment is picked inside each window every day. The session is only ended once ShiftTrack shows at least the minimum tracked time; if it is not reached at the planned end, the end moves to when it will be (plus 1-4 random minutes).</p>
           <div className="mt-4">
-            <Alert kind={s.auto_submit_effective ? "warning" : "info"}>
-              Automatic submission is <b>{s.auto_submit_effective ? "ON" : "OFF"}</b>.{" "}
+            <span className="label">Work days</span>
+            <div className="flex flex-wrap gap-2">
+              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => {
+                const n = i + 1, on = tk.days.includes(n);
+                return (
+                  <button key={d} type="button" onClick={() => setTk({ ...tk, days: on ? tk.days.filter((x) => x !== n) : [...tk.days, n].sort() })}
+                    className={`rounded-lg px-3 py-1.5 text-sm ${on ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600"}`}>{d}</button>
+                );
+              })}
+            </div>
+          </div>
+          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label className="label" htmlFor="skip">Skip dates (leave / holidays), comma separated YYYY-MM-DD</label>
+              <input id="skip" className="input font-mono" value={tk.skip} onChange={(e) => setTk({ ...tk, skip: e.target.value })} placeholder="2026-12-25, 2026-12-31" />
+            </div>
+            <div>
+              <label className="label" htmlFor="fb">Fallback update text (optional, your own words, min 50 chars)</label>
+              <textarea id="fb" rows={2} className="input" value={tk.fallback} onChange={(e) => setTk({ ...tk, fallback: e.target.value })}
+                placeholder="Used only if you did not write today's update. Empty = the session is NOT ended without an update." />
+            </div>
+          </div>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <Button loading={busy === "tracker"} onClick={() => save("tracker", {
+              tracker_start_window: tk.start, tracker_end_window: tk.end,
+              tracker_min_work_minutes: Math.round(parseFloat(tk.minH || "0") * 60), tracker_work_days: tk.days,
+              tracker_skip_dates: tk.skip.split(",").map((x) => x.trim()).filter(Boolean), fallback_update_text: tk.fallback,
+            })}>Save tracker settings</Button>
+            <span className="text-xs text-slate-500">Project and work type used when starting: see <b>Default ShiftTrack form values</b> (project, billing_type, non_billable_reason).</span>
+          </div>
+          <div className="mt-4">
+            <Alert kind={s.auto_submit_effective ? "info" : "warning"}>
+              Automatic End Session is <b>{s.auto_submit_effective ? "ON" : "OFF"}</b>.{" "}
               {s.auto_submit_env
-                ? s.field_mapping_verified ? "Scheduled runs submit without asking." : "AUTO_SUBMIT=true, but it stays off until the mapping is verified."
-                : "Set AUTO_SUBMIT=true in .env to allow it. Until then, scheduled runs prepare a preview and wait for your approval."}
+                ? s.field_mapping_verified ? "At the end time the update is submitted and the session ended without asking." : "AUTO_SUBMIT=true, but it stays off until the mapping is verified."
+                : "Set AUTO_SUBMIT=true in .env. Until then the end time only prepares a preview and waits for your approval (the tracker keeps running)."}
             </Alert>
           </div>
         </Card>
@@ -85,7 +126,7 @@ export default function SettingsPage() {
         </Card>
 
         <Card title="Default ShiftTrack form values">
-          <p className="mb-3 text-xs text-slate-500">Used when an update does not set its own value. Keys are referenced by the field mapping (<code>value_key</code>). Project/skill must match the option text shown in ShiftTrack exactly.</p>
+          <p className="mb-3 text-xs text-slate-500"><code>project</code>: part of the project name in the tracker&apos;s project list (e.g. Manoj). <code>billing_type</code>: Billable or Non-Billable. <code>non_billable_reason</code>: only needed if ShiftTrack asks for it. <code>hours</code>: Billable Hours (billable sessions only).</p>
           <div className="space-y-2">
             {defaults.map(([k, v], i) => (
               <div key={i} className="flex gap-2">

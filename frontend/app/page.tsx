@@ -6,6 +6,7 @@ import { useCallback, useEffect, useState } from "react";
 import { AutomationPanel } from "@/components/automation/AutomationPanel";
 import { Card, PageHeader, StatusBadge, formatDateTime } from "@/components/common/ui";
 import { StatusCards } from "@/components/dashboard/StatusCards";
+import { TrackerCard } from "@/components/dashboard/TrackerCard";
 import { api } from "@/services/api";
 import type { AutomationStatus, DailyUpdate, Execution } from "@/types";
 
@@ -36,8 +37,9 @@ export default function DashboardPage() {
 
   return (
     <>
-      <PageHeader title="Dashboard" subtitle="Daily ShiftTrack work updates, prepared for your approval" />
-      <StatusCards status={status} today={today} lastSubmitted={last} />
+      <PageHeader title="Dashboard" subtitle="Starts and ends your ShiftTrack tracker, and submits your daily work update" />
+      <TrackerCard status={status} today={today} onChanged={() => load().catch(() => {})} />
+      <div className="mt-6"><StatusCards status={status} today={today} lastSubmitted={last} /></div>
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-5">
         <div className="lg:col-span-3"><AutomationPanel status={status} onChanged={() => load().catch(() => {})} /></div>
         <div className="lg:col-span-2">
@@ -49,7 +51,7 @@ export default function DashboardPage() {
                 {recent.map((e) => (
                   <li key={e.id} className="flex items-center justify-between gap-2 py-2 text-sm">
                     <Link href={`/history?execution=${e.id}`} className="truncate hover:underline">
-                      <span className="capitalize">{e.execution_type}</span>
+                      <span className="capitalize">{e.execution_type.replace("_", " ")}</span>
                       <span className="ml-2 text-xs text-slate-500">{formatDateTime(e.started_at)}</span>
                     </Link>
                     <StatusBadge status={e.execution_status} />
