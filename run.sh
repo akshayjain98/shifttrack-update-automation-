@@ -11,6 +11,10 @@ SERVICE_NAME="shifttrack-automation"
 UNIT_PATH="/etc/systemd/system/${SERVICE_NAME}.service"
 MOCK_ARGS=(-f docker-compose.yml -f docker-compose.mock.yml --profile mock)
 HEALTH_TIMEOUT=180
+DOMAIN="shifttrack.test"
+VHOST_SRC="deploy/apache/${DOMAIN}.conf"
+VHOST_DST="/etc/apache2/sites-available/${DOMAIN}.conf"
+HOSTS_LINE="127.0.0.1       ${DOMAIN}   # shifttrack-automation"
 
 log()  { printf '\033[1;34m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33m!!\033[0m %s\n' "$*" >&2; }
@@ -32,6 +36,9 @@ Commands:
   mock-down             Stop the mock setup.
   install-autostart     Start the app automatically on every boot (systemd, needs sudo).
   uninstall-autostart   Remove the boot auto-start.
+  install-domain        Serve the dashboard at http://shifttrack.test (hosts entry + Apache
+                        reverse proxy on port 80, needs sudo).
+  uninstall-domain      Remove the hosts entry and the Apache site.
   help                  Show this help.
 EOF
 }
@@ -91,7 +98,12 @@ wait_healthy() {
 print_ready() {
   local fport
   fport="$(env_value FRONTEND_PORT 3000)"
-  log "All services are up. Dashboard: http://localhost:${fport}"
+  if [[ -f "$VHOST_DST" ]] && grep -q "[[:space:]]${DOMAIN}\b" /etc/hosts 2>/dev/null; then
+    log "All services are up. Dashboard: http://${DOMAIN}  (also http://localhost:${fport})"
+  else
+    log "All services are up. Dashboard: http://localhost:${fport}"
+    printf '    Tip: ./run.sh install-domain serves it at http://%s\n' "$DOMAIN"
+  fi
   if ! systemctl is-enabled "$SERVICE_NAME" >/dev/null 2>&1; then
     printf '    Tip: ./run.sh install-autostart starts it on every boot.\n'
   fi
@@ -163,6 +175,48 @@ cmd_uninstall_autostart() {
   fi
 }
 
+cmd_install_domain() {
+  command -v apache2ctl >/dev/null 2>&1 ||
+    die "Apache is not installed. Install it (sudo apt install apache2) or use http://localhost:$(env_value FRONTEND_PORT 3000)."
+  [[ -f "$VHOST_SRC" ]] || die "Missing $VHOST_SRC"
+  local bport fport tmp
+  bport="$(env_value BACKEND_PORT 8000)"
+  fport="$(env_value FRONTEND_PORT 3000)"
+
+  if grep -qE "^[^#]*[[:space:]]${DOMAIN}([[:space:]]|$)" /etc/hosts; then
+    log "/etc/hosts already has ${DOMAIN}"
+  else
+    log "Adding ${DOMAIN} to /etc/hosts (sudo is needed)"
+    sudo cp /etc/hosts "/etc/hosts.bak-shifttrack"
+    printf '%s\n' "$HOSTS_LINE" | sudo tee -a /etc/hosts >/dev/null
+  fi
+
+  log "Installing Apache site ${VHOST_DST}"
+  tmp="$(mktemp)"
+  sed -e "s/__BACKEND_PORT__/${bport}/g" -e "s/__FRONTEND_PORT__/${fport}/g" "$VHOST_SRC" >"$tmp"
+  sudo install -m 644 "$tmp" "$VHOST_DST"
+  rm -f "$tmp"
+  sudo a2enmod -q proxy proxy_http >/dev/null
+  sudo a2ensite -q "${DOMAIN}.conf" >/dev/null
+  sudo apache2ctl configtest
+  sudo systemctl reload apache2
+  log "Done. Open http://${DOMAIN}"
+}
+
+cmd_uninstall_domain() {
+  if grep -q "# shifttrack-automation$" /etc/hosts; then
+    log "Removing ${DOMAIN} from /etc/hosts"
+    sudo sed -i "/# shifttrack-automation$/d" /etc/hosts
+  fi
+  if [[ -f "$VHOST_DST" ]]; then
+    log "Removing the Apache site"
+    sudo a2dissite -q "${DOMAIN}.conf" >/dev/null || true
+    sudo rm -f "$VHOST_DST"
+    sudo systemctl reload apache2
+  fi
+  log "Domain removed. The dashboard is still at http://localhost:$(env_value FRONTEND_PORT 3000)"
+}
+
 main() {
   local cmd="${1:-start}"
   [[ $# -gt 0 ]] && shift
@@ -181,6 +235,8 @@ main() {
     mock-down)           check_prereqs; docker compose "${MOCK_ARGS[@]}" down ;;
     install-autostart)   cmd_install_autostart ;;
     uninstall-autostart) cmd_uninstall_autostart ;;
+    install-domain)      cmd_install_domain ;;
+    uninstall-domain)    cmd_uninstall_domain ;;
     help|-h|--help)      usage ;;
     *)                   usage; die "Unknown command: $cmd" ;;
   esac

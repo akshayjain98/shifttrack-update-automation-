@@ -7,7 +7,7 @@ import type {
   JobStarted,
 } from "@/types";
 
-export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api/v1").replace(/\/$/, "");
+export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "/api/v1").replace(/\/$/, "");
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {

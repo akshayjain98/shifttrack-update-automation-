@@ -70,7 +70,7 @@ Edit `.env`:
 | `AUTO_SUBMIT` | `true` means End Session happens automatically. `false` means the end time only prepares a preview and waits for your approval. |
 | `TRACKER_START_WINDOW` / `TRACKER_END_WINDOW` | The random daily windows, by default `09:50-10:00` and `18:00-18:30`. You can change them in the dashboard. |
 | `TRACKER_MIN_WORK_MINUTES` | Default `510` (8h 30m). The session is never ended before this much time is tracked. |
-| `NEXT_PUBLIC_API_URL`, `CORS_ORIGINS` | Change these only if you serve the app on another host or port. The API URL is built into the frontend, so rebuild after changing it. |
+| `NEXT_PUBLIC_API_URL`, `CORS_ORIGINS` | Default `/api/v1` (same origin as the dashboard) and `http://shifttrack.test,http://localhost:3000`. Change these only if the API lives on a different host. The API URL is built into the frontend, so rebuild after changing it. |
 | `AI_*` | Optional, see section 7. |
 
 `.env` is git-ignored. Never commit it.
@@ -95,6 +95,18 @@ Edit `.env`:
 systemctl status shifttrack-automation     # check it
 ./run.sh uninstall-autostart               # undo
 ```
+
+**Custom domain** `http://shifttrack.test` (no port), sudo once:
+
+```bash
+./run.sh install-domain      # adds "127.0.0.1 shifttrack.test" to /etc/hosts + an Apache reverse-proxy site
+./run.sh uninstall-domain    # undo
+```
+
+Apache (already on port 80) sends `/api` and `/health` to the backend and everything else to the
+dashboard. The dashboard calls the API at the relative path `/api/v1`, so it works the same at
+`http://shifttrack.test` and `http://localhost:3000`, where Next.js forwards `/api` to the backend.
+The site file is `deploy/apache/shifttrack.test.conf`.
 
 The service runs `./run.sh start --no-build` at every boot, before you log in. The machine still
 has to be on by the tracker start window (09:50). A start missed by more than 45 minutes is not
