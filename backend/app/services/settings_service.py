@@ -1,0 +1,160 @@
+"""Typed access to runtime-editable settings (stored in application_settings, never secrets)."""
+from __future__ import annotations
+
+from datetime import date
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from app.automation.mapping import DEFAULT_FIELD_MAPPING, DEFAULT_FORM_VALUES, FieldMapping, parse_mapping
+from app.core.config import Settings, get_settings
+from app.repositories.settings_repository import SettingsRepository
+from app.utils.validators import validate_window
+
+K_AUTOMATION_ENABLED = "automation_enabled"
+K_AI_CONSENT = "ai_consent"
+K_FIELD_MAPPING = "field_mapping"
+K_MAPPING_VERIFIED = "field_mapping_verified"
+K_DEFAULT_FORM_VALUES = "default_form_values"
+K_START_WINDOW = "tracker_start_window"
+K_END_WINDOW = "tracker_end_window"
+K_MIN_MINUTES = "tracker_min_work_minutes"
+K_WORK_DAYS = "tracker_work_days"
+K_SKIP_DATES = "tracker_skip_dates"
+K_FALLBACK_TEXT = "fallback_update_text"
+# written by the scheduler / automation (read-only for the API)
+K_SCHEDULER_STATE = "scheduler_state"
+K_TRACKER_PLAN = "tracker_plan"
+K_TRACKER_STATE = "tracker_state"
+
+EDITABLE_KEYS = {
+    K_AUTOMATION_ENABLED,
+    K_AI_CONSENT,
+    K_FIELD_MAPPING,
+    K_MAPPING_VERIFIED,
+    K_DEFAULT_FORM_VALUES,
+    K_START_WINDOW,
+    K_END_WINDOW,
+    K_MIN_MINUTES,
+    K_WORK_DAYS,
+    K_SKIP_DATES,
+    K_FALLBACK_TEXT,
+}
+
+DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5]  # ISO weekdays, Monday = 1
+
+
+class SettingsService:
+    def __init__(self, db: Session, settings: Settings | None = None):
+        self.db = db
+        self.repo = SettingsRepository(db)
+        self.cfg = settings or get_settings()
+
+    # ------------------------------------------------------------------ getters
+    def automation_enabled(self) -> bool:
+        """Master switch for the daily tracker automation (start + end). Off until the user enables it."""
+        return bool(self.repo.get(K_AUTOMATION_ENABLED, False))
+
+    def ai_consent(self) -> bool:
+        return bool(self.repo.get(K_AI_CONSENT, False))
+
+    def ai_active(self) -> bool:
+        """AI is used only when enabled in .env AND the user granted consent in the dashboard."""
+        return self.cfg.ai_enabled and self.ai_consent()
+
+    def mapping_raw(self) -> dict:
+        raw = self.repo.get(K_FIELD_MAPPING)
+        # Mappings saved before the tracker flow was verified (version 1) are replaced by the defaults.
+        if not raw or raw.get("version", 1) < DEFAULT_FIELD_MAPPING["version"]:
+            return DEFAULT_FIELD_MAPPING
+        return raw
+
+    def mapping(self) -> FieldMapping:
+        return parse_mapping(self.mapping_raw())
+
+    def mapping_verified(self) -> bool:
+        return bool(self.repo.get(K_MAPPING_VERIFIED, False))
+
+    def default_form_values(self) -> dict[str, Any]:
+        return {**DEFAULT_FORM_VALUES, **(self.repo.get(K_DEFAULT_FORM_VALUES) or {})}
+
+    def auto_submit_effective(self) -> bool:
+        """Automatic submission needs AUTO_SUBMIT=true in .env AND a verified field mapping."""
+        return self.cfg.auto_submit and self.mapping_verified()
+
+    def start_window(self) -> str:
+        return self.repo.get(K_START_WINDOW) or self.cfg.tracker_start_window
+
+    def end_window(self) -> str:
+        return self.repo.get(K_END_WINDOW) or self.cfg.tracker_end_window
+
+    def min_work_minutes(self) -> int:
+        v = self.repo.get(K_MIN_MINUTES)
+        return int(v) if v is not None else self.cfg.tracker_min_work_minutes
+
+    def work_days(self) -> list[int]:
+        return list(self.repo.get(K_WORK_DAYS) or DEFAULT_WORK_DAYS)
+
+    def skip_dates(self) -> list[str]:
+        return list(self.repo.get(K_SKIP_DATES) or [])
+
+    def fallback_update_text(self) -> str:
+        return str(self.repo.get(K_FALLBACK_TEXT) or "")
+
+    def is_workday(self, d: date) -> bool:
+        return d.isoweekday() in self.work_days() and d.isoformat() not in self.skip_dates()
+
+    def scheduler_state(self) -> dict:
+        return self.repo.get(K_SCHEDULER_STATE) or {}
+
+    def tracker_plan(self) -> dict:
+        return self.repo.get(K_TRACKER_PLAN) or {}
+
+    def tracker_state(self) -> dict:
+        return self.repo.get(K_TRACKER_STATE) or {}
+
+    # ------------------------------------------------------------------ setters
+    def update(self, changes: dict[str, Any]) -> None:
+        unknown = set(changes) - EDITABLE_KEYS
+        if unknown:
+            raise ValueError(f"Unknown or read-only settings: {', '.join(sorted(unknown))}")
+        for k in (K_START_WINDOW, K_END_WINDOW):
+            if k in changes:
+                changes[k] = validate_window(str(changes[k]))
+        if K_MIN_MINUTES in changes:
+            v = int(changes[K_MIN_MINUTES])
+            if not 0 <= v <= 16 * 60:
+                raise ValueError("Minimum work time must be between 0 and 960 minutes")
+            changes[K_MIN_MINUTES] = v
+        if K_WORK_DAYS in changes:
+            days = sorted({int(d) for d in changes[K_WORK_DAYS]})
+            if any(d < 1 or d > 7 for d in days):
+                raise ValueError("Work days are ISO weekdays 1 (Mon) .. 7 (Sun)")
+            changes[K_WORK_DAYS] = days
+        if K_SKIP_DATES in changes:
+            changes[K_SKIP_DATES] = sorted({date.fromisoformat(str(d)).isoformat() for d in changes[K_SKIP_DATES]})
+        if K_FALLBACK_TEXT in changes:
+            txt = str(changes[K_FALLBACK_TEXT]).strip()
+            if txt and len(txt) < 50:
+                raise ValueError("The fallback update text must be at least 50 characters (ShiftTrack minimum)")
+            changes[K_FALLBACK_TEXT] = txt[:2000]
+        if K_FIELD_MAPPING in changes:
+            parse_mapping(changes[K_FIELD_MAPPING])  # raises on invalid
+            if K_MAPPING_VERIFIED not in changes and changes[K_FIELD_MAPPING] != self.mapping_raw():
+                changes[K_MAPPING_VERIFIED] = False  # any mapping change requires re-verification
+        if K_DEFAULT_FORM_VALUES in changes:
+            vals = changes[K_DEFAULT_FORM_VALUES]
+            if not isinstance(vals, dict) or not all(isinstance(v, (str, int, float)) for v in vals.values()):
+                raise ValueError("default_form_values must be an object of string/number values")
+            changes[K_DEFAULT_FORM_VALUES] = {str(k): str(v) for k, v in vals.items()}
+        for k, v in changes.items():
+            self.repo.set(k, v)
+
+    def set_scheduler_state(self, state: dict) -> None:
+        self.repo.set(K_SCHEDULER_STATE, state)
+
+    def set_tracker_plan(self, plan: dict) -> None:
+        self.repo.set(K_TRACKER_PLAN, plan)
+
+    def set_tracker_state(self, state: dict) -> None:
+        self.repo.set(K_TRACKER_STATE, state)

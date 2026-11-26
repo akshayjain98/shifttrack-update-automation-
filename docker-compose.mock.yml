@@ -1,0 +1,17 @@
+# Safe trial mode: points the backend and scheduler at the local mock ShiftTrack instead of the real site.
+#   docker compose -f docker-compose.yml -f docker-compose.mock.yml --profile mock up -d --build
+# Mock login: employee@example.com / mock-password
+x-mock-env: &mock-env
+  SHIFTTRACK_URL: http://mock-shifttrack:8080/
+  SHIFTTRACK_USERNAME: employee@example.com
+  SHIFTTRACK_PASSWORD: mock-password
+
+services:
+  backend:
+    environment: *mock-env
+  scheduler:
+    environment: *mock-env
+  mock-shifttrack:
+    environment:
+      MOCK_SHIFTTRACK_USER: employee@example.com
+      MOCK_SHIFTTRACK_PASSWORD: mock-password

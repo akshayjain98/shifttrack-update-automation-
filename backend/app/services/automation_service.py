@@ -1,0 +1,495 @@
+"""Runs browser jobs: execution records, cross-process locking, status transitions, screenshots.
+
+Jobs are synchronous (Playwright sync API) and are executed in a worker thread by the API or
+directly by the scheduler process.
+"""
+from __future__ import annotations
+
+import logging
+import sys
+import uuid
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+
+from sqlalchemy.orm import Session
+
+from app.automation.browser_manager import BrowserSession, open_browser
+from app.automation.errors import (
+    AuthenticationError,
+    AutomationError,
+    ConfigurationError,
+    DuplicateSubmissionError,
+    ManualInterventionRequired,
+    MinimumTimeNotReached,
+    TrackerNotRunning,
+)
+from app.automation.form_filler import UpdateData
+from app.automation.session_manager import SessionManager
+from app.core.config import Settings, get_settings
+from app.core.database import BrowserBusyError, browser_lock, browser_lock_held, db_session
+from app.models import (
+    LOCKED_STATUSES,
+    AutomationExecution,
+    DailyUpdate,
+    ExecutionStatus,
+    ExecutionType,
+    UpdateStatus,
+)
+from app.repositories.execution_repository import ExecutionRepository
+from app.repositories.update_repository import UpdateRepository
+from app.services.automation_service_errors import ConflictError
+from app.services.settings_service import SettingsService
+from app.services.shifttrack_service import ShiftTrackService
+from app.services.update_service import UpdateService
+from app.utils.helpers import local_today, sanitize_error, utcnow
+
+log = logging.getLogger(__name__)
+
+BROWSER_TYPES = {ExecutionType.login, ExecutionType.inspect, ExecutionType.fill, ExecutionType.submit}
+STALE_AFTER = timedelta(minutes=15)
+
+
+@dataclass
+class JobContext:
+    execution_id: uuid.UUID
+    cfg: Settings
+    steps: list[dict] = field(default_factory=list)
+    screenshots: list[str] = field(default_factory=list)
+    clicked_submit: bool = False
+    login_ok: bool | None = None
+    update_id: uuid.UUID | None = None
+
+    def step(self, msg: str) -> None:
+        msg = sanitize_error(msg)
+        log.info("[exec %s] %s", str(self.execution_id)[:8], msg)
+        self.steps.append({"t": utcnow().isoformat(), "msg": msg})
+        with db_session() as db:
+            ex = db.get(AutomationExecution, self.execution_id)
+            if ex is not None:
+                ex.details = {**(ex.details or {}), "steps": list(self.steps)}
+                db.commit()
+
+    def screenshot(self, sess: BrowserSession, label: str) -> str:
+        self.cfg.screenshots_dir.mkdir(parents=True, exist_ok=True)
+        name = f"{self.execution_id}-{len(self.screenshots) + 1:02d}-{label}.png"
+        path = self.cfg.screenshots_dir / name
+        sess.page.screenshot(path=str(path), full_page=True)
+        self.screenshots.append(name)
+        return name
+
+
+@dataclass
+class JobResult:
+    status: ExecutionStatus
+    message: str | None = None
+    details: dict = field(default_factory=dict)
+
+
+class AutomationService:
+    def __init__(self, cfg: Settings | None = None):
+        self.cfg = cfg or get_settings()
+
+    # ================================================================== begin (synchronous, in request)
+    def _ensure_idle(self, db: Session) -> None:
+        if browser_lock_held() or ExecutionRepository(db).running():
+            raise ConflictError("Another automation job is already running. Wait for it to finish.")
+
+    def begin(self, db: Session, ex_type: ExecutionType, *, update_id: uuid.UUID | None = None, trigger: str = "manual") -> AutomationExecution:
+        self._ensure_idle(db)
+        if ex_type in (ExecutionType.fill,) and update_id:
+            upd = UpdateRepository(db).get(update_id)
+            if upd is None:
+                raise LookupError("Update not found")
+            if not (upd.final_content or "").strip():
+                raise ConflictError("The update has no final content yet. Generate or write it first.")
+        ex = ExecutionRepository(db).create(ex_type, daily_update_id=update_id, trigger=trigger)
+        db.commit()
+        return ex
+
+    def begin_submission(self, db: Session, update_id: uuid.UUID, *, trigger: str = "manual") -> AutomationExecution:
+        self._ensure_idle(db)
+        upd = UpdateRepository(db).get(update_id, for_update=True)
+        if upd is None:
+            raise LookupError("Update not found")
+        settings = SettingsService(db, self.cfg)
+        self._check_submittable(upd, settings, auto=False)
+        previous = upd.status.value
+        upd.status = UpdateStatus.submitting
+        ex = ExecutionRepository(db).create(ExecutionType.submit, daily_update_id=upd.id, trigger=trigger)
+        ex.details = {**ex.details, "previous_status": previous}
+        db.commit()
+        return ex
+
+    def _check_submittable(self, upd: DailyUpdate, settings: SettingsService, *, auto: bool) -> None:
+        if upd.status == UpdateStatus.submitted:
+            raise ConflictError("This update was already submitted to ShiftTrack (duplicate submission blocked).")
+        if upd.status == UpdateStatus.submitting:
+            raise ConflictError("A submission for this update is already in progress.")
+        if upd.status == UpdateStatus.needs_verification:
+            raise ConflictError(
+                "The previous submission outcome is uncertain. Check ShiftTrack and record the result "
+                "(Verify) before retrying."
+            )
+        if auto:
+            if not settings.auto_submit_effective():
+                raise ConflictError("Automatic submission is disabled.")
+        elif upd.status not in (UpdateStatus.approved, UpdateStatus.failed) or upd.approved_at is None:
+            raise ConflictError("Approve the update before submitting it.")
+        if not self.cfg.shifttrack_configured:
+            raise ConflictError("ShiftTrack credentials are not configured in .env.")
+        if not settings.mapping_verified():
+            raise ConflictError(
+                "The ShiftTrack field mapping is not verified yet. Run 'Inspect form' and 'Fill form', "
+                "check the preview, then mark the mapping as verified in Settings."
+            )
+        if upd.update_date != local_today():
+            raise ConflictError(
+                f"This update is for {upd.update_date.isoformat()} but today is {local_today().isoformat()} "
+                f"({self.cfg.app_timezone}). ShiftTrack records updates for the current day only."
+            )
+        content = (upd.final_content or "").strip()
+        min_len = settings.mapping().content_min_length()
+        if len(content) < max(min_len, 1):
+            raise ConflictError(f"Final content must be at least {min_len} characters for ShiftTrack.")
+
+    # ================================================================== run (worker thread / scheduler)
+    def run_job(self, execution_id: uuid.UUID) -> None:
+        with db_session() as db:
+            ex = ExecutionRepository(db).get(execution_id)
+            if ex is None:
+                return
+            ex_type, update_id = ex.execution_type, ex.daily_update_id
+            previous_status = (ex.details or {}).get("previous_status")
+
+        ctx = JobContext(execution_id, self.cfg, update_id=update_id)
+        try:
+            if ex_type in (ExecutionType.run, ExecutionType.scheduled):
+                result = self._pipeline(ctx)
+            else:
+                result = self._with_browser(ctx, lambda sess: self._dispatch(ctx, sess, ex_type, update_id))
+        except BrowserBusyError as exc:
+            result = JobResult(ExecutionStatus.failed, str(exc))
+            if ex_type == ExecutionType.submit and update_id:
+                self._set_update_status(update_id, UpdateStatus(previous_status or "approved"))
+        except MinimumTimeNotReached as exc:
+            # Nothing was sent. Put the update back to 'approved' so the retry can submit it.
+            result = JobResult(ExecutionStatus.skipped, str(exc), {"retry_after_minutes": exc.minutes_remaining})
+            if ctx.update_id:
+                self._revert_submitting(ctx.update_id, UpdateStatus(previous_status or "approved"))
+        except ManualInterventionRequired as exc:
+            result = JobResult(ExecutionStatus.manual_intervention_required, str(exc))
+            self._after_submit_error(ctx, ex_type, ctx.update_id, exc)
+        except DuplicateSubmissionError as exc:
+            result = JobResult(ExecutionStatus.failed, str(exc))
+            if update_id:
+                self._set_update_status(update_id, UpdateStatus.needs_verification)
+        except Exception as exc:  # noqa: BLE001
+            if not isinstance(exc, AutomationError):
+                log.exception("Unexpected automation error")
+            result = JobResult(ExecutionStatus.failed, f"{type(exc).__name__}: {exc}")
+            self._after_submit_error(ctx, ex_type, ctx.update_id, exc)
+        self._finish(ctx, result)
+
+    def _revert_submitting(self, update_id: uuid.UUID, status: UpdateStatus) -> None:
+        with db_session() as db:
+            upd = UpdateRepository(db).get(update_id)
+            if upd is not None and upd.status == UpdateStatus.submitting:
+                upd.status = status if status != UpdateStatus.submitting else UpdateStatus.approved
+                upd.approved_at = upd.approved_at or utcnow()
+                db.commit()
+
+    def _after_submit_error(self, ctx: JobContext, ex_type: ExecutionType, update_id: uuid.UUID | None, exc: Exception) -> None:
+        """An error during a submission: if submit was clicked, the outcome is unknown."""
+        if not update_id:
+            return
+        with db_session() as db:
+            upd = UpdateRepository(db).get(update_id)
+            if upd is None or upd.status != UpdateStatus.submitting:
+                return
+            upd.status = UpdateStatus.needs_verification if ctx.clicked_submit else UpdateStatus.failed
+            db.commit()
+
+    def _with_browser(self, ctx: JobContext, fn):  # noqa: ANN001, ANN202
+        with browser_lock():
+            with open_browser(self.cfg) as sess:
+                try:
+                    return fn(sess)
+                except Exception:
+                    try:
+                        ctx.screenshot(sess, "error")
+                    except Exception:  # noqa: BLE001
+                        pass
+                    raise
+
+    def _service(self, ctx: JobContext) -> tuple[ShiftTrackService, dict]:
+        with db_session() as db:
+            s = SettingsService(db, self.cfg)
+            mapping, defaults = s.mapping(), s.default_form_values()
+        return ShiftTrackService(self.cfg, mapping, ctx.step), defaults
+
+    def _login(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession) -> None:
+        try:
+            st.login(sess.page)
+        except (AuthenticationError, ConfigurationError, ManualInterventionRequired):
+            ctx.login_ok = False
+            raise
+        ctx.login_ok = True
+        sess.persist()
+
+    def _dispatch(self, ctx: JobContext, sess: BrowserSession, ex_type: ExecutionType, update_id: uuid.UUID | None) -> JobResult:
+        st, defaults = self._service(ctx)
+        if ex_type == ExecutionType.login:
+            self._login(ctx, st, sess)
+            ctx.screenshot(sess, "logged-in")
+            return JobResult(ExecutionStatus.success, None, {"url_path": _path(sess.page.url)})
+        if ex_type == ExecutionType.inspect:
+            self._login(ctx, st, sess)
+            inspection = st.inspect(sess.page, lambda label: ctx.screenshot(sess, label))
+            msg = None if inspection.get("form_found") else "Form not found with the current mapping - see inspection results"
+            return JobResult(ExecutionStatus.success, msg, {"inspection": inspection})
+        if ex_type == ExecutionType.tracker_check:
+            self._login(ctx, st, sess)
+            state = st.tracker_state(sess.page)
+            self._cache_tracker_state(state.as_dict())
+            ctx.step(f"Tracker {state.status}: {state.tracked_minutes // 60}h {state.tracked_minutes % 60:02d}m tracked")
+            return JobResult(ExecutionStatus.success, None, {"tracker": state.as_dict()})
+        if ex_type == ExecutionType.tracker_start:
+            self._login(ctx, st, sess)
+            state = st.tracker_state(sess.page)
+            self._cache_tracker_state(state.as_dict())
+            if state.is_running:
+                ctx.step(f"Tracker already running since {state.first_start_at} - nothing to do")
+                return JobResult(ExecutionStatus.skipped, "The tracker is already running", {"tracker": state.as_dict()})
+            after = st.start_tracker(sess.page, defaults)
+            self._cache_tracker_state(after)
+            try:
+                ctx.screenshot(sess, "tracker-started")
+            except Exception:  # noqa: BLE001
+                pass
+            return JobResult(ExecutionStatus.success, None, {"tracker": after})
+        if ex_type == ExecutionType.fill:
+            assert update_id
+            return self._fill_preview(ctx, st, sess, update_id, defaults)
+        if ex_type == ExecutionType.submit:
+            assert update_id
+            return self._submit(ctx, st, sess, update_id, defaults)
+        raise ValueError(f"Unsupported execution type {ex_type}")
+
+    def _tracker_guard(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession, *, enforce_minimum: bool) -> None:
+        """Ending the session requires a running tracker and (for real submissions) the minimum work time."""
+        if not st.mapping.tracker:
+            return
+        state = st.tracker_state(sess.page)
+        self._cache_tracker_state(state.as_dict())
+        h, m = divmod(state.tracked_minutes, 60)
+        if not state.is_running:
+            raise TrackerNotRunning(f"The ShiftTrack tracker is not running (status {state.status}); there is no session to end")
+        with db_session() as db:
+            need = SettingsService(db, self.cfg).min_work_minutes()
+        if enforce_minimum and state.tracked_minutes < need:
+            remaining = need - state.tracked_minutes
+            raise MinimumTimeNotReached(
+                f"Only {h}h {m:02d}m tracked; at least {need // 60}h {need % 60:02d}m is required before ending the "
+                f"session ({remaining} min to go). Nothing was submitted.",
+                remaining,
+            )
+        ctx.step(f"Tracker running: {h}h {m:02d}m tracked (minimum {need // 60}h {need % 60:02d}m)")
+
+    def _cache_tracker_state(self, state: dict) -> None:
+        with db_session() as db:
+            SettingsService(db, self.cfg).set_tracker_state(state)
+            db.commit()
+
+    def _update_data(self, update_id: uuid.UUID) -> UpdateData:
+        with db_session() as db:
+            upd = UpdateRepository(db).get(update_id)
+            if upd is None:
+                raise ConfigurationError("Update no longer exists")
+            return UpdateData(upd.update_date, (upd.final_content or "").strip(), dict(upd.form_values or {}))
+
+    def _fill_preview(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession, update_id: uuid.UUID, defaults: dict) -> JobResult:
+        data = self._update_data(update_id)
+        self._login(ctx, st, sess)
+        self._tracker_guard(ctx, st, sess, enforce_minimum=False)
+        values = st.prepare_form(sess.page, data, defaults)
+        ctx.screenshot(sess, "filled-form-preview")
+        ctx.step("Preview ready. Nothing was submitted.")
+        with db_session() as db:
+            upd = UpdateRepository(db).get(update_id)
+            if upd and upd.status == UpdateStatus.draft:
+                upd.status = UpdateStatus.pending_approval
+                db.commit()
+        return JobResult(ExecutionStatus.success, None, {"filled_values": values})
+
+    def _submit(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession, update_id: uuid.UUID, defaults: dict) -> JobResult:
+        data = self._update_data(update_id)
+        if data.update_date != local_today():
+            raise ConfigurationError("Update date is not today")
+        self._login(ctx, st, sess)
+        self._tracker_guard(ctx, st, sess, enforce_minimum=True)
+        values = st.prepare_form(sess.page, data, defaults)
+        ctx.screenshot(sess, "before-submit")
+        ctx.clicked_submit = True  # from here on, any failure means "outcome unknown"
+        result = st.submit(sess.page)
+        try:
+            ctx.screenshot(sess, "after-submit")
+        except Exception:  # noqa: BLE001
+            pass
+        ctx.step(result.message)
+        with db_session() as db:
+            upd = UpdateRepository(db).get(update_id, for_update=True)
+            assert upd is not None
+            if result.outcome == "success":
+                upd.status, upd.submitted_at = UpdateStatus.submitted, utcnow()
+                status = ExecutionStatus.success
+            elif result.outcome == "failed":
+                upd.status = UpdateStatus.failed
+                status = ExecutionStatus.failed
+            else:
+                upd.status = UpdateStatus.needs_verification
+                status = ExecutionStatus.uncertain
+            db.commit()
+        msg = None if status == ExecutionStatus.success else result.message
+        return JobResult(status, msg, {"verification": result.evidence, "filled_values": values})
+
+    # ------------------------------------------------------------------ pipeline (manual "run" / scheduled)
+    def _pipeline(self, ctx: JobContext) -> JobResult:
+        today = local_today()
+        with db_session() as db:
+            settings = SettingsService(db, self.cfg)
+            upd = UpdateRepository(db).get_by_date(today)
+            fallback = settings.fallback_update_text()
+            if upd is None:
+                if not fallback:
+                    ctx.step(f"No update exists for {today} and no fallback text is configured")
+                    return JobResult(ExecutionStatus.failed, f"No update for {today}: write today's update in the dashboard "
+                                     "(or set a fallback text in Settings). The tracker was NOT stopped.")
+                upd = UpdateService(db, self.cfg).create(update_date=today, yesterday_work="", today_plan="", blockers="",
+                                                        final_content=fallback, form_values={})
+                ctx.step("No update written today: using your fallback update text")
+            self._link_execution(ctx.execution_id, upd.id)
+            ctx.update_id = upd.id
+            if upd.status in LOCKED_STATUSES:
+                return JobResult(ExecutionStatus.skipped, f"Today's update is '{upd.status.value}'; nothing to do")
+            if not (upd.final_content or "").strip():
+                svc = UpdateService(db, self.cfg)
+                if upd.yesterday_work.strip() or upd.today_plan.strip():
+                    gen = svc.generate_for(upd)
+                    ctx.step(f"Generated update content ({gen.method})")
+                elif fallback:
+                    upd.final_content = fallback
+                    ctx.step("Today's update was empty: using your fallback update text")
+                else:
+                    return JobResult(ExecutionStatus.failed, "Today's update has no content and no fallback text is "
+                                     "configured. The tracker was NOT stopped.")
+                db.commit()
+            auto = settings.auto_submit_effective()
+            update_id = upd.id
+            if auto:
+                try:
+                    self._check_submittable(upd, settings, auto=True)
+                except ConflictError as exc:
+                    db.rollback()
+                    return JobResult(ExecutionStatus.skipped, f"Automatic submission not possible: {exc}")
+                upd = UpdateRepository(db).get(update_id, for_update=True)
+                assert upd is not None
+                upd.status, upd.approved_at = UpdateStatus.submitting, upd.approved_at or utcnow()
+                ctx.step("AUTO_SUBMIT is enabled and the mapping is verified: submitting automatically")
+            db.commit()
+
+        def job(sess: BrowserSession) -> JobResult:
+            st, defaults = self._service(ctx)
+            if auto:
+                return self._submit(ctx, st, sess, update_id, defaults)
+            res = self._fill_preview(ctx, st, sess, update_id, defaults)
+            ctx.step("Waiting for your approval in the dashboard (AUTO_SUBMIT is off)")
+            with db_session() as db2:
+                u = UpdateRepository(db2).get(update_id)
+                if u and u.status in (UpdateStatus.draft, UpdateStatus.failed):
+                    u.status = UpdateStatus.pending_approval
+                    db2.commit()
+            return res
+
+        try:
+            return self._with_browser(ctx, job)
+        except Exception:
+            if auto:
+                if not isinstance(sys.exc_info()[1], MinimumTimeNotReached):
+                    self._after_submit_error(ctx, ExecutionType.submit, update_id, Exception())
+            raise
+
+    # ------------------------------------------------------------------ helpers
+    def _link_execution(self, execution_id: uuid.UUID, update_id: uuid.UUID) -> None:
+        with db_session() as db:
+            ex = db.get(AutomationExecution, execution_id)
+            if ex is not None:
+                ex.daily_update_id = update_id
+                db.commit()
+
+    def _set_update_status(self, update_id: uuid.UUID, status: UpdateStatus) -> None:
+        with db_session() as db:
+            upd = UpdateRepository(db).get(update_id)
+            if upd is not None:
+                upd.status = status
+                db.commit()
+
+    def _finish(self, ctx: JobContext, result: JobResult) -> None:
+        with db_session() as db:
+            ex = db.get(AutomationExecution, ctx.execution_id)
+            if ex is None:
+                return
+            ex.execution_status = result.status
+            ex.completed_at = utcnow()
+            ex.error_message = sanitize_error(result.message) if result.message else None
+            details = {**(ex.details or {}), **result.details, "steps": ctx.steps, "screenshots": ctx.screenshots}
+            if ctx.login_ok is not None:
+                details["login_ok"] = ctx.login_ok
+            ex.details = details
+            if ctx.screenshots:
+                ex.screenshot_path = ctx.screenshots[-1]
+            db.commit()
+        log.info("[exec %s] finished: %s %s", str(ctx.execution_id)[:8], result.status.value, result.message or "")
+
+    def clear_browser_session(self) -> None:
+        SessionManager(self.cfg.browser_dir, self.cfg.shifttrack_username).clear()
+
+    # ------------------------------------------------------------------ verification & recovery
+    def record_verification(self, db: Session, update_id: uuid.UUID, *, submitted: bool, note: str | None) -> DailyUpdate:
+        upd = UpdateRepository(db).get(update_id, for_update=True)
+        if upd is None:
+            raise LookupError("Update not found")
+        if upd.status not in (UpdateStatus.needs_verification, UpdateStatus.failed):
+            raise ConflictError("Only updates whose submission is uncertain or failed can be verified manually.")
+        ex = ExecutionRepository(db).create(ExecutionType.submit, daily_update_id=upd.id, trigger="manual_verification")
+        ex.completed_at = utcnow()
+        if submitted:
+            upd.status, upd.submitted_at = UpdateStatus.submitted, upd.submitted_at or utcnow()
+            ex.execution_status = ExecutionStatus.success
+        else:
+            upd.status = UpdateStatus.failed
+            ex.execution_status = ExecutionStatus.failed
+            ex.error_message = "User confirmed the update is NOT on ShiftTrack"
+        ex.details = {"steps": [{"t": utcnow().isoformat(), "msg": f"Manually verified by user: submitted={submitted}. {note or ''}".strip()}]}
+        db.commit()
+        return upd
+
+    def recover_stale(self, db: Session) -> int:
+        """Executions left 'running' by a crashed process. Submissions become 'needs verification'."""
+        stale = ExecutionRepository(db).stale_running(STALE_AFTER)
+        for ex in stale:
+            ex.execution_status = ExecutionStatus.failed
+            ex.completed_at = utcnow()
+            ex.error_message = "Interrupted (process restarted before the job finished)"
+            if ex.daily_update_id:
+                upd = UpdateRepository(db).get(ex.daily_update_id)
+                if upd and upd.status == UpdateStatus.submitting:
+                    upd.status = UpdateStatus.needs_verification
+        db.commit()
+        return len(stale)
+
+
+def _path(url: str) -> str:
+    from urllib.parse import urlparse
+
+    return urlparse(url).path

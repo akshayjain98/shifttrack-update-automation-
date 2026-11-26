@@ -1,0 +1,112 @@
+export type UpdateStatus =
+  | "draft"
+  | "pending_approval"
+  | "approved"
+  | "submitting"
+  | "submitted"
+  | "failed"
+  | "needs_verification";
+
+export type ExecutionStatus =
+  | "running"
+  | "success"
+  | "failed"
+  | "uncertain"
+  | "manual_intervention_required"
+  | "skipped";
+
+export type ExecutionType = "login" | "inspect" | "fill" | "submit" | "run" | "scheduled";
+
+export interface DailyUpdate {
+  id: string;
+  update_date: string;
+  yesterday_work: string;
+  today_plan: string;
+  blockers: string;
+  generated_content: string | null;
+  final_content: string | null;
+  form_values: Record<string, string>;
+  status: UpdateStatus;
+  approved_at: string | null;
+  submitted_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Execution {
+  id: string;
+  daily_update_id: string | null;
+  execution_type: ExecutionType;
+  execution_status: ExecutionStatus;
+  trigger: string;
+  started_at: string;
+  completed_at: string | null;
+  error_message: string | null;
+  screenshot_path: string | null;
+  created_at: string;
+  details: {
+    steps?: { t: string; msg: string }[];
+    screenshots?: string[];
+    login_ok?: boolean;
+    inspection?: Record<string, unknown>;
+    verification?: Record<string, unknown>;
+    filled_values?: Record<string, unknown>;
+    [k: string]: unknown;
+  };
+  update_date?: string | null;
+  update_summary?: string | null;
+}
+
+export interface JobStarted {
+  execution_id: string;
+  status: ExecutionStatus;
+  message: string;
+}
+
+export interface AutomationStatus {
+  busy: boolean;
+  running_execution: Execution | null;
+  shifttrack_configured: boolean;
+  connection: "unknown" | "connected" | "auth_failed" | "manual_intervention_required";
+  connection_checked_at: string | null;
+  connection_message: string | null;
+  session_stored: boolean;
+  auto_submit_env: boolean;
+  auto_submit_effective: boolean;
+  mapping_verified: boolean;
+  schedule_enabled: boolean;
+  daily_schedule: string;
+  timezone: string;
+  next_scheduled_run: string | null;
+  scheduler_heartbeat: string | null;
+  scheduler_alive: boolean;
+}
+
+export interface AppSettings {
+  schedule_enabled: boolean;
+  daily_schedule: string;
+  ai_consent: boolean;
+  field_mapping: Record<string, unknown>;
+  field_mapping_verified: boolean;
+  default_form_values: Record<string, string>;
+  app_env: string;
+  timezone: string;
+  shifttrack_url: string;
+  shifttrack_username_hint: string;
+  shifttrack_configured: boolean;
+  auto_submit_env: boolean;
+  auto_submit_effective: boolean;
+  ai_enabled_env: boolean;
+  ai_provider: string;
+  ai_model: string;
+  browser_headless: boolean;
+  browser_timeout: number;
+}
+
+export interface GenerateResponse {
+  content: string;
+  method: string;
+  warnings: string[];
+  ai_used: boolean;
+  update: DailyUpdate | null;
+}

@@ -1,0 +1,89 @@
+name: shifttrack-automation
+
+x-backend-common: &backend-common
+  build:
+    context: ./backend
+  image: shifttrack-automation-backend:latest
+  env_file: .env
+  environment:
+    DATA_DIR: /data
+  volumes:
+    - appdata:/data
+  networks: [internal]
+  restart: unless-stopped
+  # Chromium needs a bigger /dev/shm than Docker's 64MB default
+  shm_size: "1gb"
+  init: true
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    env_file: .env
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [internal]
+    # No "ports:" - PostgreSQL is reachable only on the internal Docker network.
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    restart: unless-stopped
+
+  backend:
+    <<: *backend-common
+    command: ["sh", "-c", "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      # Bound to localhost only. Put a TLS reverse proxy in front for remote access.
+      - "127.0.0.1:${BACKEND_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://localhost:8000/health', timeout=4).status == 200 else 1)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  scheduler:
+    <<: *backend-common
+    command: ["python", "-m", "app.scheduler.scheduler"]
+    depends_on:
+      backend:
+        condition: service_healthy   # backend runs the migrations first
+
+  frontend:
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_API_URL: ${NEXT_PUBLIC_API_URL:-http://localhost:8000/api/v1}
+    image: shifttrack-automation-frontend:latest
+    depends_on:
+      backend:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${FRONTEND_PORT:-3000}:3000"
+    networks: [internal]
+    restart: unless-stopped
+
+  # Local mock of the ShiftTrack login + work-update form, for safe end-to-end testing.
+  # Start with:  docker compose --profile mock up -d mock-shifttrack
+  # and set SHIFTTRACK_URL=http://mock-shifttrack:8080/
+  mock-shifttrack:
+    profiles: ["mock"]
+    image: shifttrack-automation-backend:latest
+    command: ["python", "-m", "tests.mock_shifttrack.server", "--host", "0.0.0.0", "--port", "8080"]
+    networks: [internal]
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  appdata:
+
+networks:
+  internal:
