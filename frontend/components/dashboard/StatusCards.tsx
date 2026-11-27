@@ -38,7 +38,9 @@ export function StatusCards({ status, today, lastSubmitted }: { status: Automati
       <Tile label="Automation" foot={status?.running_execution ? `Running: ${status.running_execution.execution_type}` : status?.auto_submit_effective ? "Auto-submit ON" : "Auto-submit OFF (manual approval)"}>
         {status?.busy && <StatusBadge status="running" />}
         <span className={status?.busy ? "ml-2" : ""}>{status?.busy ? "Busy" : "Idle"}</span>
-        <span className="ml-2 text-xs text-slate-500">· mapping {status?.mapping_verified ? "verified" : "unverified"}</span>
+        <span className="ml-2 text-xs text-slate-500">
+          · {status?.shifttrack_mode === "api" ? `API ${status.api_verified ? "verified" : "unverified"}` : `browser, mapping ${status?.mapping_verified ? "verified" : "unverified"}`}
+        </span>
       </Tile>
       <Tile label="Today's update" foot={today ? <Link className="underline" href={`/updates/${today.id}`}>Open update</Link> : <Link className="underline" href="/updates/new">Create today&apos;s update</Link>}>
         {today ? <StatusBadge status={today.status} /> : <span className="text-slate-500">Not created yet</span>}

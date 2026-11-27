@@ -8,6 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.automation.mapping import DEFAULT_FIELD_MAPPING, DEFAULT_FORM_VALUES, FieldMapping, parse_mapping
 from app.core.config import Settings, get_settings
+from app.core.security import fingerprint
 from app.repositories.settings_repository import SettingsRepository
 from app.utils.validators import validate_window
 
@@ -29,6 +30,8 @@ K_UPDATE_POOL = "update_pool"                 # your own update texts; one is pi
 K_SCHEDULER_STATE = "scheduler_state"
 K_TRACKER_PLAN = "tracker_plan"
 K_TRACKER_STATE = "tracker_state"
+K_SHIFTTRACK_MODE = "shifttrack_mode"          # "api" | "browser"; overrides SHIFTTRACK_MODE from .env
+K_API_VERIFIED = "api_verified"  # account fingerprint of the last successful API-mode tracker read
 
 EDITABLE_KEYS = {
     K_AUTOMATION_ENABLED,
@@ -45,6 +48,7 @@ EDITABLE_KEYS = {
     K_SATURDAY_WEEKS,
     K_DAY_OVERRIDES,
     K_UPDATE_POOL,
+    K_SHIFTTRACK_MODE,
 }
 
 DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5]  # ISO weekdays, Monday = 1
@@ -85,9 +89,26 @@ class SettingsService:
     def default_form_values(self) -> dict[str, Any]:
         return {**DEFAULT_FORM_VALUES, **(self.repo.get(K_DEFAULT_FORM_VALUES) or {})}
 
+    def api_verified(self) -> bool:
+        """API mode is verified once login + tracker status worked for the configured account."""
+        user = self.cfg.shifttrack_username
+        return bool(user) and self.repo.get(K_API_VERIFIED) == fingerprint(user)
+
+    def shifttrack_mode(self) -> str:
+        """How jobs talk to ShiftTrack: chosen in the dashboard, else SHIFTTRACK_MODE from .env."""
+        v = self.repo.get(K_SHIFTTRACK_MODE)
+        return v if v in ("api", "browser") else self.cfg.shifttrack_mode
+
+    def api_mode(self) -> bool:
+        return self.shifttrack_mode() == "api"
+
+    def backend_verified(self) -> bool:
+        """The check that gates submissions: API contract in api mode, field mapping in browser mode."""
+        return self.api_verified() if self.api_mode() else self.mapping_verified()
+
     def auto_submit_effective(self) -> bool:
-        """Automatic submission needs AUTO_SUBMIT=true in .env AND a verified field mapping."""
-        return self.cfg.auto_submit and self.mapping_verified()
+        """Automatic submission needs AUTO_SUBMIT=true in .env AND a verified backend (see backend_verified)."""
+        return self.cfg.auto_submit and self.backend_verified()
 
     def start_window(self) -> str:
         return self.repo.get(K_START_WINDOW) or self.cfg.tracker_start_window
@@ -185,6 +206,8 @@ class SettingsService:
             if len(items) > 300 or any(len(x) > 2000 for x in items):
                 raise ValueError("At most 300 updates of up to 2000 characters each")
             changes[K_UPDATE_POOL] = items
+        if K_SHIFTTRACK_MODE in changes and changes[K_SHIFTTRACK_MODE] not in ("api", "browser"):
+            raise ValueError("shifttrack_mode must be 'api' or 'browser'")
         if K_SATURDAY_WEEKS in changes:
             weeks = sorted({int(w) for w in changes[K_SATURDAY_WEEKS]})
             if any(w < 1 or w > 5 for w in weeks):
@@ -220,3 +243,7 @@ class SettingsService:
 
     def set_tracker_state(self, state: dict) -> None:
         self.repo.set(K_TRACKER_STATE, state)
+
+    def set_api_verified(self) -> None:
+        if self.cfg.shifttrack_username and not self.api_verified():
+            self.repo.set(K_API_VERIFIED, fingerprint(self.cfg.shifttrack_username))

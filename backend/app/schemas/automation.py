@@ -55,6 +55,8 @@ class AutomationStatus(BaseModel):
     auto_submit_env: bool
     auto_submit_effective: bool
     mapping_verified: bool
+    shifttrack_mode: str = "api"   # api | browser
+    api_verified: bool = False
     automation_enabled: bool
     workday_today: bool
     start_window: str

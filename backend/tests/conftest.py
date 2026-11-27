@@ -33,6 +33,7 @@ os.environ.update(
         "SHIFTTRACK_URL": MOCK_URL,
         "SHIFTTRACK_USERNAME": MOCK_STATE.user,
         "SHIFTTRACK_PASSWORD": MOCK_STATE.password,
+        "SHIFTTRACK_MODE": "browser",  # API-mode tests opt in with an api_cfg (see test_automation_api.py)
         "BROWSER_HEADLESS": "true",
         "BROWSER_TIMEOUT": "8000",
         "AUTO_SUBMIT": "false",

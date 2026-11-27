@@ -24,6 +24,7 @@ export function ExecutionView({ execution, compact = false }: { execution: Execu
   const help = STATUS_HELP[execution.execution_status];
   const inspection = execution.details?.inspection;
   const verification = execution.details?.verification;
+  const requestPreview = execution.details?.request_preview;
 
   return (
     <div className="space-y-4">
@@ -69,7 +70,16 @@ export function ExecutionView({ execution, compact = false }: { execution: Execu
         </details>
       )}
 
-      {!compact && inspection && <InspectionView inspection={inspection as Record<string, unknown>} />}
+      {!compact && requestPreview && (
+        <details className="rounded-lg border border-slate-200 p-3 text-sm" open>
+          <summary className="cursor-pointer font-medium">Request that will be sent on submit (dry run)</summary>
+          <pre className="mt-2 overflow-auto text-xs">{JSON.stringify(requestPreview, null, 2)}</pre>
+        </details>
+      )}
+
+      {!compact && inspection && (inspection as Record<string, unknown>).mode === "api"
+        ? <ApiInspectionView inspection={inspection as Record<string, unknown>} />
+        : !compact && inspection && <InspectionView inspection={inspection as Record<string, unknown>} />}
 
       {zoom && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/80 p-4" onClick={() => setZoom(null)}>
@@ -89,6 +99,22 @@ type Snapshot = {
   update_navigation_candidates?: Record<string, unknown>[];
   suggested_fields?: Record<string, unknown>[];
 };
+
+function ApiInspectionView({ inspection }: { inspection: Record<string, unknown> }) {
+  return (
+    <div className="space-y-3">
+      <Alert kind="success">Signed in through the ShiftTrack API and read the live tracker. Check the default project below matches one of yours.</Alert>
+      <details className="rounded-lg border border-slate-200 p-3 text-sm" open>
+        <summary className="cursor-pointer font-medium">Projects you can start (default: {String(inspection.default_project || "-")})</summary>
+        <pre className="mt-2 max-h-60 overflow-auto text-xs">{JSON.stringify(inspection.projects, null, 2)}</pre>
+      </details>
+      <details className="rounded-lg border border-slate-200 p-3 text-sm">
+        <summary className="cursor-pointer font-medium">Live tracker</summary>
+        <pre className="mt-2 max-h-60 overflow-auto text-xs">{JSON.stringify(inspection.tracker, null, 2)}</pre>
+      </details>
+    </div>
+  );
+}
 
 function InspectionView({ inspection }: { inspection: Record<string, unknown> }) {
   const after = (inspection.after_navigation || {}) as Snapshot;

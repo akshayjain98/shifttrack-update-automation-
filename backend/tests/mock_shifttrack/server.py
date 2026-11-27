@@ -8,9 +8,12 @@ selects, Hours, a 50-char-minimum update, Client Chat) and the success toast tex
 Run standalone:  python -m tests.mock_shifttrack.server --port 8080
 Credentials:     MOCK_SHIFTTRACK_USER / MOCK_SHIFTTRACK_PASSWORD (default employee@example.com / mock-password)
 
+API mode (SHIFTTRACK_MODE=api) uses the JSON endpoints directly: POST /v2/auth/login returns a bearer
+token; tracker calls with a bearer token must also send the x-api-key header.
+
 Test-only control endpoints:
   GET  /__submissions                      -> ended sessions (work updates)
-  POST /__config {"mode": ...}             -> none | reject | hang | otp | reset
+  POST /__config {"mode": ...}             -> none | reject (500) | invalid (422) | hang | otp | reset
   POST /__config {"running_minutes": N}    -> tracker running for N minutes
 """
 from __future__ import annotations
@@ -49,6 +52,13 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
   if (r.ok) { location.href = '/'; } else { document.getElementById('error').textContent = j.message; }
 });
 </script></body></html>"""
+
+API_KEY = "19omsairaam21"
+EMPLOYEE_ID = "EMP-007"
+API_PROJECTS = [{"_id": "p1", "title": "Apollo Website", "canBillable": True, "canStartFromWeb": True},
+                {"_id": "p2", "title": "(Manoj Mane and Dipali) Support", "canBillable": False, "canStartFromWeb": True},
+                {"_id": "p3", "title": "Internal Tools", "canBillable": True, "canStartFromWeb": True},
+                {"_id": "p4", "title": "Mobile Only", "canBillable": False, "canStartFromWeb": False}]
 
 DASHBOARD_HTML = """<!doctype html><html><head><meta charset="utf-8"><title>Kung Fu Panda</title>
 <style>
@@ -140,6 +150,8 @@ class MockState:
         self.sessions: set[str] = set()
         self.submissions: list[dict] = []   # ended sessions (work updates)
         self.starts: list[dict] = []
+        self.api_logins = 0
+        self.end_queries: list[dict] = []
         self.mode = "none"
         self.lock = threading.Lock()
         self.tracker: dict = {}
@@ -161,6 +173,8 @@ class MockState:
             self.sessions.clear()
             self.submissions.clear()
             self.starts.clear()
+            self.end_queries.clear()
+            self.api_logins = 0
             self.mode = "none"
             self.reset_tracker()
 
@@ -170,9 +184,29 @@ def make_handler(state: MockState):  # noqa: ANN201
         def log_message(self, fmt: str, *args) -> None:  # noqa: ANN002
             pass
 
+        def _bearer(self) -> str | None:
+            auth = self.headers.get("Authorization", "")
+            return auth[7:] if auth.startswith("Bearer ") else None
+
         def _authed(self) -> bool:
+            if self._bearer() is not None:
+                return self._bearer() in state.sessions
             c = SimpleCookie(self.headers.get("Cookie", ""))
             return "mock_session" in c and c["mock_session"].value in state.sessions
+
+        def _tracker_denied(self) -> bool:
+            """API clients (bearer token) must send the web app's x-api-key on tracker calls."""
+            if not self._authed():
+                self._json(401, {"message": "Invalid Token"})
+                return True
+            if self._bearer() is not None and self.headers.get("x-api-key") != API_KEY:
+                self._json(403, {"message": "Forbidden: missing api key"})
+                return True
+            host = self.headers.get("Host", "")
+            if self._bearer() is not None and self.headers.get("Origin") not in (f"http://{host}", f"https://{host}"):
+                self._json(403, {"success": False, "message": "Requests are only allowed from the specified URL."})
+                return True
+            return False
 
         def _send(self, code: int, body: str | bytes, ctype: str = "text/html", headers: dict | None = None) -> None:
             data = body.encode() if isinstance(body, str) else body
@@ -203,9 +237,13 @@ def make_handler(state: MockState):  # noqa: ANN201
                     return self._send(302, "", headers={"Location": "/"})
                 return self._send(200, LOGIN_HTML)
             if path == "/v2/work-update/web-tracker":
-                if not self._authed():
-                    return self._json(401, {"message": "unauthorized"})
+                if self._tracker_denied():
+                    return None
                 return self._json(200, {"success": True, "data": state.tracker})
+            if path == f"/v2/project/employee/{EMPLOYEE_ID}":
+                if not self._authed():
+                    return self._json(401, {"message": "Invalid Token"})
+                return self._json(200, {"success": True, "data": API_PROJECTS})
             if path in ("/", "/tasks"):
                 if not self._authed():
                     return self._send(302, "", headers={"Location": "/login"})
@@ -231,9 +269,19 @@ def make_handler(state: MockState):  # noqa: ANN201
                     state.sessions.add(token)
                     return self._json(200, {"ok": True}, {"Set-Cookie": f"mock_session={token}; Path=/; HttpOnly; SameSite=Lax"})
                 return self._json(401, {"message": "Invalid email or password"})
+            if path == "/v2/auth/login":   # API login (bearer token)
+                if body.get("email") == state.user and body.get("password") == state.password:
+                    if state.mode == "otp":
+                        return self._json(200, {"success": True, "otpRequired": True})
+                    token = secrets.token_hex(16)
+                    state.sessions.add(token)
+                    state.api_logins += 1
+                    return self._json(200, {"success": True, "token": token,
+                                            "userData": {"employeeId": EMPLOYEE_ID, "name": "Mock Employee"}})
+                return self._json(401, {"success": False, "message": "Invalid Username or Password"})
             if path == "/v2/work-update/web-tracker":   # start
-                if not self._authed():
-                    return self._json(401, {"message": "unauthorized"})
+                if self._tracker_denied():
+                    return None
                 with state.lock:
                     if state.tracker["isRunning"]:
                         return self._json(409, {"message": "Tracker already running"})
@@ -242,8 +290,12 @@ def make_handler(state: MockState):  # noqa: ANN201
                     state.tracker["project"] = body.get("project")
                 return self._json(200, {"success": True, "data": state.tracker})
             if path == "/v2/work-update/web-tracker-update":   # end session + work update
-                if not self._authed():
-                    return self._json(401, {"message": "unauthorized"})
+                if self._tracker_denied():
+                    return None
+                if "?" in self.path:
+                    state.end_queries.append(dict(x.split("=", 1) for x in self.path.split("?", 1)[1].split("&") if "=" in x))
+                if state.mode == "invalid":
+                    return self._json(422, {"success": False, "message": "Work update must be at least 50 characters"})
                 if state.mode == "hang":
                     time.sleep(60)
                     return self._json(504, {"message": "timeout"})

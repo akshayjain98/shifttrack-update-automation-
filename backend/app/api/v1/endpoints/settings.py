@@ -48,6 +48,9 @@ def _out(s: SettingsService) -> SettingsOut:
         ai_enabled_env=cfg.ai_enabled,
         ai_provider=cfg.ai_provider,
         ai_model=cfg.ai_model,
+        shifttrack_mode=s.shifttrack_mode(),
+        shifttrack_mode_env=cfg.shifttrack_mode,
+        api_verified=s.api_verified(),
         browser_headless=cfg.browser_headless,
         browser_timeout=cfg.browser_timeout,
     )

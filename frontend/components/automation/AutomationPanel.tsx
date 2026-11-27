@@ -32,7 +32,15 @@ export function AutomationPanel({ status, onChanged }: { status: AutomationStatu
       {!status?.shifttrack_configured && (
         <div className="mb-4"><Alert kind="warning">ShiftTrack credentials are missing. Set SHIFTTRACK_USERNAME and SHIFTTRACK_PASSWORD in <code>.env</code> and restart the backend.</Alert></div>
       )}
-      {status && !status.mapping_verified && (
+      {status?.shifttrack_mode === "api" && !status.api_verified && (
+        <div className="mb-4">
+          <Alert kind="info">
+            API mode: run <b>Test connection / login</b> once so the app can confirm it can read your ShiftTrack tracker.
+            Submissions are disabled until then.
+          </Alert>
+        </div>
+      )}
+      {status && status.shifttrack_mode !== "api" && !status.mapping_verified && (
         <div className="mb-4">
           <Alert kind="info">
             The work-update form mapping is <b>not verified</b>. Run <b>Inspect form</b>, adjust the mapping in{" "}

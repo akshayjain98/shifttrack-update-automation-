@@ -51,6 +51,7 @@ export interface Execution {
     inspection?: Record<string, unknown>;
     verification?: Record<string, unknown>;
     filled_values?: Record<string, unknown>;
+    request_preview?: Record<string, unknown>;
     [k: string]: unknown;
   };
   update_date?: string | null;
@@ -74,6 +75,8 @@ export interface AutomationStatus {
   auto_submit_env: boolean;
   auto_submit_effective: boolean;
   mapping_verified: boolean;
+  shifttrack_mode: "api" | "browser";
+  api_verified: boolean;
   automation_enabled: boolean;
   workday_today: boolean;
   start_window: string;
@@ -133,6 +136,9 @@ export interface AppSettings {
   ai_enabled_env: boolean;
   ai_provider: string;
   ai_model: string;
+  shifttrack_mode: "api" | "browser";
+  shifttrack_mode_env: "api" | "browser";
+  api_verified: boolean;
   browser_headless: boolean;
   browser_timeout: number;
 }

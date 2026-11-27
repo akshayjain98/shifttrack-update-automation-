@@ -44,6 +44,21 @@ Success is reported only when ShiftTrack confirms it.
 Everything above is held in the editable **field mapping** (Settings), so a ShiftTrack UI change
 means editing JSON, not code.
 
+### API mode vs browser mode (`SHIFTTRACK_MODE`)
+
+Pick the mode in **Settings → ShiftTrack connection mode**; it applies from the next job.
+`SHIFTTRACK_MODE` in `.env` is only the default until a mode is chosen there.
+
+* **`api` (default):** no browser. The app sends the same JSON requests the ShiftTrack web app sends:
+  `POST /v2/auth/login` (bearer token, stored encrypted and reused), `GET /v2/project/employee/{id}`
+  (your projects), and the three tracker calls above, with the web app's `x-api-key` header.
+  "Inspect form" lists your projects and the live tracker. "Fill form" / "Preview End Session" is a
+  **dry run** that shows the exact request body and sends nothing. Submissions unlock after one
+  successful **Test connection / login** for the configured account (no field-mapping step).
+  A 5xx error or timeout on End Session is recorded as *uncertain* (check ShiftTrack, then Verify).
+* **`browser`:** the original Playwright flow driven by the field mapping, with screenshots. Use it as
+  a fallback if ShiftTrack changes its API.
+
 ## 2. Prerequisites
 
 * Docker Engine 24+ with the Compose v2 plugin (`docker compose version`).

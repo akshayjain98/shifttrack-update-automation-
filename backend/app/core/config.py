@@ -34,6 +34,10 @@ class Settings(BaseSettings):
     shifttrack_url: str = "https://shifttrack.in/"
     shifttrack_username: str = ""
     shifttrack_password: SecretStr = SecretStr("")
+    # "api": talk to ShiftTrack's JSON API directly (no browser). "browser": drive the UI with Playwright.
+    shifttrack_mode: Literal["api", "browser"] = "api"
+    # Static key the ShiftTrack web app sends on its tracker requests (public, from its JS bundle).
+    shifttrack_api_key: SecretStr = SecretStr("19omsairaam21")
 
     # Browser
     browser_headless: bool = True
@@ -122,6 +126,10 @@ class Settings(BaseSettings):
         return self.data_dir / "screenshots"
 
     @property
+    def api_mode(self) -> bool:
+        return self.shifttrack_mode == "api"
+
+    @property
     def browser_dir(self) -> Path:
         return self.data_dir / "browser"
 
@@ -130,6 +138,7 @@ class Settings(BaseSettings):
         vals = [
             self.app_secret_key.get_secret_value(),
             self.shifttrack_password.get_secret_value(),
+            self.shifttrack_api_key.get_secret_value(),
             self.ai_api_key.get_secret_value(),
             self.admin_password.get_secret_value(),
         ]

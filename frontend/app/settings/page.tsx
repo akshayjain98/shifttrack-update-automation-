@@ -114,7 +114,7 @@ export default function SettingsPage() {
             <Alert kind={s.auto_submit_effective ? "info" : "warning"}>
               Automatic End Session is <b>{s.auto_submit_effective ? "ON" : "OFF"}</b>.{" "}
               {s.auto_submit_env
-                ? s.field_mapping_verified ? "At the end time the update is submitted and the session ended without asking." : "AUTO_SUBMIT=true, but it stays off until the mapping is verified."
+                ? (s.shifttrack_mode === "api" ? s.api_verified : s.field_mapping_verified) ? "At the end time the update is submitted and the session ended without asking." : s.shifttrack_mode === "api" ? "AUTO_SUBMIT=true, but it stays off until a successful API connection test." : "AUTO_SUBMIT=true, but it stays off until the mapping is verified."
                 : "Set AUTO_SUBMIT=true in .env. Until then the end time only prepares a preview and waits for your approval (the tracker keeps running)."}
             </Alert>
           </div>
@@ -160,11 +160,49 @@ export default function SettingsPage() {
           </div>
         </Card>
 
+        <Card title="ShiftTrack connection mode" className="lg:col-span-2">
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {([
+              ["api", "Direct API (recommended)", "Sends the same requests the ShiftTrack web app sends. Fast, no browser. Preview shows the exact request; no screenshots."],
+              ["browser", "Browser (Playwright)", "Opens ShiftTrack in a headless browser and clicks through the UI using the field mapping below. Slower, with screenshots. Use as a fallback."],
+            ] as const).map(([mode, title, text]) => {
+              const on = s.shifttrack_mode === mode;
+              return (
+                <button key={mode} type="button" disabled={busy === "mode" || on}
+                  onClick={() => save("mode", { shifttrack_mode: mode }, `Switched to ${mode === "api" ? "direct API" : "browser"} mode`)}
+                  className={`rounded-lg border p-3 text-left text-sm ${on ? "border-brand-600 bg-brand-50 ring-1 ring-brand-600" : "border-slate-200 hover:border-slate-400"}`}>
+                  <div className="flex items-center gap-2 font-medium">
+                    <input type="radio" readOnly checked={on} /> {title}
+                  </div>
+                  <p className="mt-1 text-xs text-slate-600">{text}</p>
+                </button>
+              );
+            })}
+          </div>
+          <div className="mt-3">
+            {s.shifttrack_mode === "api" ? (
+              <Alert kind={s.api_verified ? "success" : "warning"}>
+                {s.api_verified
+                  ? "API connection verified for this account. Submissions and automatic End Session are allowed."
+                  : "Not verified yet: run Test connection / login on the dashboard once. Submissions stay blocked until then."}
+              </Alert>
+            ) : (
+              <Alert kind={s.field_mapping_verified ? "success" : "warning"}>
+                {s.field_mapping_verified ? "Browser mode with a verified field mapping." : "Browser mode needs a verified field mapping (see Field mapping below) before submissions."}
+              </Alert>
+            )}
+          </div>
+          <p className="mt-2 text-xs text-slate-500">
+            Applies from the next job (a job that is already running finishes in its current mode). Default from .env: SHIFTTRACK_MODE={s.shifttrack_mode_env}.
+          </p>
+        </Card>
+
         <Card title="Environment (read-only)">
           <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
             <dt className="text-slate-500">ShiftTrack URL</dt><dd className="truncate">{s.shifttrack_url}</dd>
             <dt className="text-slate-500">ShiftTrack account</dt><dd>{s.shifttrack_configured ? s.shifttrack_username_hint : <span className="text-red-700">not configured</span>}</dd>
             <dt className="text-slate-500">Environment</dt><dd>{s.app_env}</dd>
+            <dt className="text-slate-500">Mode</dt><dd>{s.shifttrack_mode === "api" ? `Direct API${s.api_verified ? " (verified)" : " (not verified yet)"}` : "Browser (Playwright)"}</dd>
             <dt className="text-slate-500">Browser</dt><dd>{s.browser_headless ? "headless" : "headed"}, {s.browser_timeout} ms timeout</dd>
           </dl>
           <div className="mt-4 flex flex-wrap gap-2">

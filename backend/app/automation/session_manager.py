@@ -17,9 +17,10 @@ log = logging.getLogger(__name__)
 
 
 class SessionManager:
-    def __init__(self, browser_dir: Path, account: str):
-        self.path = browser_dir / "storage_state.enc"
-        self.meta_path = browser_dir / "storage_state.meta.json"
+    def __init__(self, browser_dir: Path, account: str, name: str = "storage_state"):
+        # name="storage_state": Playwright cookies/localStorage; name="api_token": API-mode bearer token.
+        self.path = browser_dir / f"{name}.enc"
+        self.meta_path = browser_dir / f"{name}.meta.json"
         self.account_fp = fingerprint(account) if account else ""
 
     def load(self) -> dict | None:
@@ -30,12 +31,12 @@ class SessionManager:
         except ValueError:
             meta = {}
         if meta.get("account") != self.account_fp:
-            log.info("Stored browser session belongs to a different account; ignoring it")
+            log.info("Stored session belongs to a different account; ignoring it")
             self.clear()
             return None
         raw = decrypt_bytes(self.path.read_bytes())
         if raw is None:
-            log.warning("Stored browser session could not be decrypted (secret changed?); discarding")
+            log.warning("Stored session could not be decrypted (secret changed?); discarding")
             self.clear()
             return None
         try:

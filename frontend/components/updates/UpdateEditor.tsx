@@ -173,7 +173,8 @@ export function UpdateEditor({ id }: { id: string | null }) {
 
   const submitBlockers: string[] = [];
   if (!settings?.shifttrack_configured) submitBlockers.push("ShiftTrack credentials are not configured.");
-  if (settings && !settings.field_mapping_verified) submitBlockers.push("The form mapping is not verified yet (Settings).");
+  if (settings && settings.shifttrack_mode === "api" && !settings.api_verified) submitBlockers.push("The ShiftTrack API connection is not verified yet (run Test connection).");
+  if (settings && settings.shifttrack_mode !== "api" && !settings.field_mapping_verified) submitBlockers.push("The form mapping is not verified yet (Settings).");
   if (!isToday) submitBlockers.push("Only today's update can be submitted.");
   if (contentLen < MIN_CONTENT) submitBlockers.push(`Final content needs at least ${MIN_CONTENT} characters.`);
 

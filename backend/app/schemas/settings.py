@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -31,6 +31,9 @@ class SettingsOut(BaseModel):
     ai_enabled_env: bool
     ai_provider: str
     ai_model: str
+    shifttrack_mode: str = "api"        # effective (dashboard choice, else .env)
+    shifttrack_mode_env: str = "api"    # SHIFTTRACK_MODE from .env (the default)
+    api_verified: bool = False
     browser_headless: bool
     browser_timeout: int
 
@@ -49,6 +52,7 @@ class SettingsUpdate(BaseModel):
     field_mapping: dict[str, Any] | None = None
     field_mapping_verified: bool | None = None
     default_form_values: dict[str, Any] | None = None
+    shifttrack_mode: Literal["api", "browser"] | None = None
     reset_field_mapping: bool = False
 
 

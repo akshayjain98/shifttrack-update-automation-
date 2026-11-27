@@ -1,7 +1,8 @@
-"""Runs browser jobs: execution records, cross-process locking, status transitions, screenshots.
+"""Runs ShiftTrack jobs: execution records, cross-process locking, status transitions, screenshots.
 
-Jobs are synchronous (Playwright sync API) and are executed in a worker thread by the API or
-directly by the scheduler process.
+Each job talks to ShiftTrack through a backend chosen by SHIFTTRACK_MODE: the direct JSON API
+(default) or a Playwright browser. Jobs are synchronous and are executed in a worker thread by the
+API or directly by the scheduler process.
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from app.automation.api_client import ShiftTrackApiClient
 from app.automation.browser_manager import BrowserSession, open_browser
 from app.automation.errors import (
     AuthenticationError,
@@ -40,7 +42,7 @@ from app.repositories.execution_repository import ExecutionRepository
 from app.repositories.update_repository import UpdateRepository
 from app.services.automation_service_errors import ConflictError
 from app.services.settings_service import SettingsService
-from app.services.shifttrack_service import ShiftTrackService
+from app.services.shifttrack_service import ApiBackend, BrowserBackend, ShiftTrackService
 from app.services.update_service import UpdateService
 from app.utils.helpers import local_today, sanitize_error, utcnow
 
@@ -138,7 +140,12 @@ class AutomationService:
             raise ConflictError("Approve the update before submitting it.")
         if not self.cfg.shifttrack_configured:
             raise ConflictError("ShiftTrack credentials are not configured in .env.")
-        if not settings.mapping_verified():
+        if not settings.backend_verified():
+            if settings.api_mode():
+                raise ConflictError(
+                    "The ShiftTrack API connection is not verified yet. Run 'Check tracker' (or 'Login') "
+                    "once so the app can confirm it can read your tracker."
+                )
             raise ConflictError(
                 "The ShiftTrack field mapping is not verified yet. Run 'Inspect form' and 'Fill form', "
                 "check the preview, then mark the mapping as verified in Settings."
@@ -167,7 +174,7 @@ class AutomationService:
             if ex_type in (ExecutionType.run, ExecutionType.scheduled):
                 result = self._pipeline(ctx)
             else:
-                result = self._with_browser(ctx, lambda sess: self._dispatch(ctx, sess, ex_type, update_id))
+                result = self._with_backend(ctx, lambda be: self._dispatch(ctx, be, ex_type, update_id))
         except BrowserBusyError as exc:
             result = JobResult(ExecutionStatus.failed, str(exc))
             if ex_type == ExecutionType.submit and update_id:
@@ -210,11 +217,20 @@ class AutomationService:
             upd.status = UpdateStatus.needs_verification if ctx.clicked_submit else UpdateStatus.failed
             db.commit()
 
-    def _with_browser(self, ctx: JobContext, fn):  # noqa: ANN001, ANN202
+    def _with_backend(self, ctx: JobContext, fn):  # noqa: ANN001, ANN202
+        """Run fn(backend) under the cross-process lock with the backend chosen by SHIFTTRACK_MODE."""
+        with db_session() as db:
+            s = SettingsService(db, self.cfg)
+            mapping, defaults, api_mode = s.mapping(), s.default_form_values(), s.api_mode()
+        ctx.step(f"Mode: {'direct API' if api_mode else 'browser'}")
         with browser_lock():
+            if api_mode:
+                with ShiftTrackApiClient(self.cfg, ctx.step) as client:
+                    return fn(ApiBackend(client, mapping, defaults))
             with open_browser(self.cfg) as sess:
+                backend = BrowserBackend(ShiftTrackService(self.cfg, mapping, ctx.step), sess, ctx.screenshot, defaults)
                 try:
-                    return fn(sess)
+                    return fn(backend)
                 except Exception:
                     try:
                         ctx.screenshot(sess, "error")
@@ -222,66 +238,76 @@ class AutomationService:
                         pass
                     raise
 
-    def _service(self, ctx: JobContext) -> tuple[ShiftTrackService, dict]:
-        with db_session() as db:
-            s = SettingsService(db, self.cfg)
-            mapping, defaults = s.mapping(), s.default_form_values()
-        return ShiftTrackService(self.cfg, mapping, ctx.step), defaults
-
-    def _login(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession) -> None:
+    @staticmethod
+    def _shot(ctx: JobContext, be, label: str) -> None:  # noqa: ANN001
+        """Best-effort screenshot (browser mode only; API mode has nothing to capture)."""
         try:
-            st.login(sess.page)
+            be.screenshot(label)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _login(self, ctx: JobContext, be) -> None:  # noqa: ANN001
+        try:
+            be.login()
         except (AuthenticationError, ConfigurationError, ManualInterventionRequired):
             ctx.login_ok = False
             raise
         ctx.login_ok = True
-        sess.persist()
 
-    def _dispatch(self, ctx: JobContext, sess: BrowserSession, ex_type: ExecutionType, update_id: uuid.UUID | None) -> JobResult:
-        st, defaults = self._service(ctx)
+    def _read_tracker(self, be):  # noqa: ANN001, ANN202
+        state = be.tracker_state()
+        self._cache_tracker_state(state.as_dict())
+        if be.kind == "api":
+            with db_session() as db:
+                SettingsService(db, self.cfg).set_api_verified()
+                db.commit()
+        return state
+
+    def _dispatch(self, ctx: JobContext, be, ex_type: ExecutionType, update_id: uuid.UUID | None) -> JobResult:  # noqa: ANN001
         if ex_type == ExecutionType.login:
-            self._login(ctx, st, sess)
-            ctx.screenshot(sess, "logged-in")
-            return JobResult(ExecutionStatus.success, None, {"url_path": _path(sess.page.url)})
+            self._login(ctx, be)
+            if be.kind == "api":
+                self._read_tracker(be)  # proves the token works for the tracker API too
+            self._shot(ctx, be, "logged-in")
+            return JobResult(ExecutionStatus.success, None, be.landing())
         if ex_type == ExecutionType.inspect:
-            self._login(ctx, st, sess)
-            inspection = st.inspect(sess.page, lambda label: ctx.screenshot(sess, label))
+            self._login(ctx, be)
+            inspection = be.inspect()
+            if be.kind == "api":
+                self._cache_tracker_state(inspection["tracker"])
+                with db_session() as db:
+                    SettingsService(db, self.cfg).set_api_verified()
+                    db.commit()
             msg = None if inspection.get("form_found") else "Form not found with the current mapping - see inspection results"
             return JobResult(ExecutionStatus.success, msg, {"inspection": inspection})
         if ex_type == ExecutionType.tracker_check:
-            self._login(ctx, st, sess)
-            state = st.tracker_state(sess.page)
-            self._cache_tracker_state(state.as_dict())
+            self._login(ctx, be)
+            state = self._read_tracker(be)
             ctx.step(f"Tracker {state.status}: {state.tracked_minutes // 60}h {state.tracked_minutes % 60:02d}m tracked")
             return JobResult(ExecutionStatus.success, None, {"tracker": state.as_dict()})
         if ex_type == ExecutionType.tracker_start:
-            self._login(ctx, st, sess)
-            state = st.tracker_state(sess.page)
-            self._cache_tracker_state(state.as_dict())
+            self._login(ctx, be)
+            state = self._read_tracker(be)
             if state.is_running:
                 ctx.step(f"Tracker already running since {state.first_start_at} - nothing to do")
                 return JobResult(ExecutionStatus.skipped, "The tracker is already running", {"tracker": state.as_dict()})
-            after = st.start_tracker(sess.page, defaults)
+            after = be.start_tracker()
             self._cache_tracker_state(after)
-            try:
-                ctx.screenshot(sess, "tracker-started")
-            except Exception:  # noqa: BLE001
-                pass
+            self._shot(ctx, be, "tracker-started")
             return JobResult(ExecutionStatus.success, None, {"tracker": after})
         if ex_type == ExecutionType.fill:
             assert update_id
-            return self._fill_preview(ctx, st, sess, update_id, defaults)
+            return self._fill_preview(ctx, be, update_id)
         if ex_type == ExecutionType.submit:
             assert update_id
-            return self._submit(ctx, st, sess, update_id, defaults)
+            return self._submit(ctx, be, update_id)
         raise ValueError(f"Unsupported execution type {ex_type}")
 
-    def _tracker_guard(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession, *, enforce_minimum: bool) -> None:
+    def _tracker_guard(self, ctx: JobContext, be, *, enforce_minimum: bool) -> None:  # noqa: ANN001
         """Ending the session requires a running tracker and (for real submissions) the minimum work time."""
-        if not st.mapping.tracker:
+        if not be.has_tracker:
             return
-        state = st.tracker_state(sess.page)
-        self._cache_tracker_state(state.as_dict())
+        state = self._read_tracker(be)
         h, m = divmod(state.tracked_minutes, 60)
         if not state.is_running:
             raise TrackerNotRunning(f"The ShiftTrack tracker is not running (status {state.status}); there is no session to end")
@@ -308,34 +334,37 @@ class AutomationService:
                 raise ConfigurationError("Update no longer exists")
             return UpdateData(upd.update_date, (upd.final_content or "").strip(), dict(upd.form_values or {}))
 
-    def _fill_preview(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession, update_id: uuid.UUID, defaults: dict) -> JobResult:
+    def _fill_preview(self, ctx: JobContext, be, update_id: uuid.UUID) -> JobResult:  # noqa: ANN001
         data = self._update_data(update_id)
-        self._login(ctx, st, sess)
-        self._tracker_guard(ctx, st, sess, enforce_minimum=False)
-        values = st.prepare_form(sess.page, data, defaults)
-        ctx.screenshot(sess, "filled-form-preview")
+        self._login(ctx, be)
+        self._tracker_guard(ctx, be, enforce_minimum=False)
+        values = be.prepare(data)
+        self._shot(ctx, be, "filled-form-preview")
         ctx.step("Preview ready. Nothing was submitted.")
         with db_session() as db:
             upd = UpdateRepository(db).get(update_id)
             if upd and upd.status == UpdateStatus.draft:
                 upd.status = UpdateStatus.pending_approval
                 db.commit()
-        return JobResult(ExecutionStatus.success, None, {"filled_values": values})
+        details: dict = {"filled_values": values}
+        if be.preview is not None:
+            details["request_preview"] = be.preview
+        return JobResult(ExecutionStatus.success, None, details)
 
-    def _submit(self, ctx: JobContext, st: ShiftTrackService, sess: BrowserSession, update_id: uuid.UUID, defaults: dict) -> JobResult:
+    def _submit(self, ctx: JobContext, be, update_id: uuid.UUID) -> JobResult:  # noqa: ANN001
         data = self._update_data(update_id)
         if data.update_date != local_today():
             raise ConfigurationError("Update date is not today")
-        self._login(ctx, st, sess)
-        self._tracker_guard(ctx, st, sess, enforce_minimum=True)
-        values = st.prepare_form(sess.page, data, defaults)
-        ctx.screenshot(sess, "before-submit")
-        ctx.clicked_submit = True  # from here on, any failure means "outcome unknown"
-        result = st.submit(sess.page)
-        try:
-            ctx.screenshot(sess, "after-submit")
-        except Exception:  # noqa: BLE001
-            pass
+        self._login(ctx, be)
+        self._tracker_guard(ctx, be, enforce_minimum=True)
+        values = be.prepare(data)
+        self._shot(ctx, be, "before-submit")
+
+        def sent() -> None:
+            ctx.clicked_submit = True  # from here on, any failure means "outcome unknown"
+
+        result = be.submit(sent)
+        self._shot(ctx, be, "after-submit")
         ctx.step(result.message)
         with db_session() as db:
             upd = UpdateRepository(db).get(update_id, for_update=True)
@@ -406,11 +435,10 @@ class AutomationService:
                 ctx.step("AUTO_SUBMIT is enabled and the mapping is verified: submitting automatically")
             db.commit()
 
-        def job(sess: BrowserSession) -> JobResult:
-            st, defaults = self._service(ctx)
+        def job(be) -> JobResult:  # noqa: ANN001
             if auto:
-                return self._submit(ctx, st, sess, update_id, defaults)
-            res = self._fill_preview(ctx, st, sess, update_id, defaults)
+                return self._submit(ctx, be, update_id)
+            res = self._fill_preview(ctx, be, update_id)
             ctx.step("Waiting for your approval in the dashboard (AUTO_SUBMIT is off)")
             with db_session() as db2:
                 u = UpdateRepository(db2).get(update_id)
@@ -420,7 +448,7 @@ class AutomationService:
             return res
 
         try:
-            return self._with_browser(ctx, job)
+            return self._with_backend(ctx, job)
         except Exception:
             if auto:
                 if not isinstance(sys.exc_info()[1], MinimumTimeNotReached):
@@ -460,7 +488,9 @@ class AutomationService:
         log.info("[exec %s] finished: %s %s", str(ctx.execution_id)[:8], result.status.value, result.message or "")
 
     def clear_browser_session(self) -> None:
+        """Forget every stored ShiftTrack session (browser cookies and the API token)."""
         SessionManager(self.cfg.browser_dir, self.cfg.shifttrack_username).clear()
+        SessionManager(self.cfg.browser_dir, self.cfg.shifttrack_username, name="api_token").clear()
 
     # ------------------------------------------------------------------ verification & recovery
     def record_verification(self, db: Session, update_id: uuid.UUID, *, submitted: bool, note: str | None) -> DailyUpdate:
@@ -496,8 +526,3 @@ class AutomationService:
         db.commit()
         return len(stale)
 
-
-def _path(url: str) -> str:
-    from urllib.parse import urlparse
-
-    return urlparse(url).path

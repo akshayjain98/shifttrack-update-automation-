@@ -1,6 +1,7 @@
-"""Browser-level ShiftTrack operations composed from the automation modules.
+"""ShiftTrack operations for AutomationService, in two interchangeable backends.
 
-Pure Playwright work - no database access. AutomationService owns persistence and locking.
+BrowserBackend (Playwright, via ShiftTrackService) and ApiBackend (direct JSON API) expose the same
+methods. No database access here; AutomationService owns persistence and locking.
 """
 from __future__ import annotations
 
@@ -9,6 +10,7 @@ from typing import Any
 
 from playwright.sync_api import Page
 
+from app.automation.api_client import END_PATH
 from app.automation import authentication, form_detector, form_filler, navigation, submission, tracker
 from app.automation.authentication import settle
 from app.automation.errors import ConfigurationError, ElementNotFound, FormValidationError
@@ -67,7 +69,7 @@ class ShiftTrackService:
         if problems:
             raise FormValidationError("Form read-back mismatch: " + "; ".join(problems))
         self.step(f"Form filled and verified ({', '.join(filled)})")
-        return {k: (f"<{len(v)} chars>" if isinstance(v, str) and len(v) > 80 else v) for k, v in values.items()}
+        return _display(values)
 
     def submit(self, page: Page) -> submission.SubmissionResult:
         return submission.submit_and_verify(page, self.mapping, self.timeout, self.step)
@@ -89,3 +91,111 @@ class ShiftTrackService:
             reason=str(defaults.get("non_billable_reason") or ""),
             timeout_ms=self.timeout, step=self.step,
         )
+
+
+# ====================================================================== backends used by AutomationService
+TRUNC = 80
+
+
+def _display(values: dict[str, Any]) -> dict[str, Any]:
+    return {k: (f"<{len(v)} chars>" if isinstance(v, str) and len(v) > TRUNC else v) for k, v in values.items()}
+
+
+class BrowserBackend:
+    """SHIFTTRACK_MODE=browser: Playwright drives the ShiftTrack web UI."""
+
+    kind = "browser"
+
+    def __init__(self, st: ShiftTrackService, sess: Any, screenshot: Callable[[Any, str], str], defaults: dict[str, Any]):
+        self.st, self.sess, self._shot, self.defaults = st, sess, screenshot, defaults
+        self.mapping = st.mapping
+        self.preview: dict | None = None
+
+    @property
+    def has_tracker(self) -> bool:
+        return self.mapping.tracker is not None
+
+    def screenshot(self, label: str) -> str | None:
+        return self._shot(self.sess, label)
+
+    def login(self) -> dict:
+        out = self.st.login(self.sess.page)
+        self.sess.persist()
+        return out
+
+    def landing(self) -> dict:
+        from urllib.parse import urlparse
+
+        return {"url_path": urlparse(self.sess.page.url).path}
+
+    def inspect(self) -> dict:
+        return self.st.inspect(self.sess.page, self.screenshot)
+
+    def tracker_state(self):  # noqa: ANN201
+        return self.st.tracker_state(self.sess.page)
+
+    def start_tracker(self) -> dict:
+        return self.st.start_tracker(self.sess.page, self.defaults)
+
+    def prepare(self, data: UpdateData) -> dict[str, Any]:
+        return self.st.prepare_form(self.sess.page, data, self.defaults)
+
+    def submit(self, on_send: Callable[[], None]) -> submission.SubmissionResult:
+        on_send()
+        return self.st.submit(self.sess.page)
+
+
+class ApiBackend:
+    """SHIFTTRACK_MODE=api: the same requests the ShiftTrack web app makes, sent directly."""
+
+    kind = "api"
+    has_tracker = True
+
+    def __init__(self, client: Any, mapping: FieldMapping, defaults: dict[str, Any]):
+        self.client, self.mapping, self.defaults = client, mapping, defaults
+        self.preview: dict | None = None
+        self._values: dict[str, Any] | None = None
+
+    def screenshot(self, label: str) -> str | None:  # noqa: ARG002 - nothing to capture without a browser
+        return None
+
+    def login(self) -> dict:
+        return self.client.login()
+
+    def landing(self) -> dict:
+        return {"mode": "api"}
+
+    def inspect(self) -> dict:
+        """API counterpart of 'Inspect form': who we are, the live tracker and the startable projects."""
+        state = self.tracker_state()
+        projects = [{"id": p["_id"], "name": str(p.get("title") or p.get("name") or ""), "can_billable": bool(p.get("canBillable"))}
+                    for p in self.client.projects()]
+        self.client.step(f"{len(projects)} project(s) can be started from the web")
+        return {"mode": "api", "form_found": True, "tracker": state.as_dict(), "projects": projects,
+                "default_project": self.defaults.get("project")}
+
+    def tracker_state(self):  # noqa: ANN201
+        return self.client.tracker_state()
+
+    def start_tracker(self) -> dict:
+        return self.client.start(
+            project=str(self.defaults.get("project") or ""),
+            billing_type=str(self.defaults.get("billing_type") or "Non-Billable"),
+            reason=str(self.defaults.get("non_billable_reason") or ""),
+        )
+
+    def prepare(self, data: UpdateData) -> dict[str, Any]:
+        """Dry run: resolve + validate the values and build the exact request. Nothing is sent."""
+        values = form_filler.resolve_values(self.mapping, data, self.defaults)
+        errors = form_filler.validate_values(self.mapping, values)
+        if errors:
+            raise FormValidationError("; ".join(errors))
+        body, query = self.client.end_payload(values)
+        self._values = values
+        self.preview = {"method": "POST", "path": "/" + END_PATH, "query": query, "body": body}
+        self.client.step("Request prepared and validated (dry run - nothing sent)")
+        return _display(values)
+
+    def submit(self, on_send: Callable[[], None]) -> submission.SubmissionResult:
+        assert self._values is not None, "prepare() must run before submit()"
+        return self.client.end_session(self._values, on_send=on_send)
