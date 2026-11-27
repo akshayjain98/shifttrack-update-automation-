@@ -303,6 +303,7 @@ class AutomationService:
             self._login(ctx, be)
             if be.kind == "api":
                 self._read_tracker(ctx, be)  # proves the token works for the tracker API too
+                self._sync_projects(ctx, be)
             self._shot(ctx, be, "logged-in")
             return JobResult(ExecutionStatus.success, None, be.landing())
         if ex_type == ExecutionType.inspect:
@@ -310,6 +311,7 @@ class AutomationService:
             inspection = be.inspect()
             if be.kind == "api":
                 self._cache_tracker_state(ctx, inspection["tracker"])
+                self._sync_projects(ctx, be)
                 with db_session() as db:
                     self._settings(db, ctx.account_id).set_api_verified()
                     db.commit()
@@ -337,6 +339,16 @@ class AutomationService:
             assert update_id
             return self._submit(ctx, be, update_id)
         raise ValueError(f"Unsupported execution type {ex_type}")
+
+    @staticmethod
+    def _sync_projects(ctx: JobContext, be) -> None:  # noqa: ANN001
+        """Best effort: a successful API login also refreshes the account's project list."""
+        from app.services.project_sync import store_catalog
+
+        try:
+            store_catalog(ctx.account_id, be.client, ctx.cfg)
+        except AutomationError as exc:
+            ctx.step(f"Could not sync the project list: {exc}")
 
     def _tracker_guard(self, ctx: JobContext, be, *, enforce_minimum: bool) -> None:  # noqa: ANN001
         """Ending the session requires a running tracker and (for real submissions) the minimum work time."""

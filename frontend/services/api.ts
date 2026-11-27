@@ -140,6 +140,10 @@ export const api = {
     request<ShiftTrackAccount>(`/accounts/${id}`, { method: "PUT", body: json(body) }),
   makeDefaultAccount: (id: string) => request<ShiftTrackAccount>(`/accounts/${id}/default`, { method: "POST" }),
   deleteAccount: (id: string) => request<void>(`/accounts/${id}`, { method: "DELETE" }),
+  // Fetch the account's projects (billable / non-billable) and live tracker from ShiftTrack
+  syncAccount: (id: string) => request<ShiftTrackAccount>(`/accounts/${id}/sync`, { method: "POST" }),
+  setDefaultProject: (id: string, body: { project_id: string; billing_type: "Billable" | "Non-Billable"; non_billable_reason?: string }) =>
+    request<ShiftTrackAccount>(`/accounts/${id}/default-project`, { method: "PUT", body: json(body) }),
   // Test the login of a specific account (not necessarily the selected one)
   testAccount: (id: string) => request<JobStarted>("/automation/login", { method: "POST", headers: { "X-Account-Id": id } }),
 

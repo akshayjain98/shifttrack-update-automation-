@@ -72,7 +72,15 @@ def test_tracker_check_reads_live_state(db, mock_state):
     assert SettingsService(db).tracker_state()["tracked_minutes"] == t["tracked_minutes"]
 
 
+def test_start_tracker_without_project_is_refused(db, mock_state, verified_mapping):
+    ex = run(db, ExecutionType.tracker_start)
+    assert ex.execution_status == ExecutionStatus.failed and "Set a default project" in ex.error_message
+    assert mock_state.starts == []
+
+
 def test_start_tracker_selects_project_and_type(db, mock_state, verified_mapping):
+    verified_mapping.update({"default_form_values": {"project": "Manoj"}})
+    db.commit()
     ex = run(db, ExecutionType.tracker_start)
     assert ex.execution_status == ExecutionStatus.success, (ex.error_message, ex.details.get("steps"))
     assert mock_state.starts == [{"project": "p2", "type": "Non-Billable", "nonBillableReason": ""}]

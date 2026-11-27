@@ -144,6 +144,16 @@ def start_session(page: Page, base_url: str, spec: TrackerSpec, *, project: str,
                 raise FormValidationError(f"No project matching '{project}'. Available: {names}") from exc
             opt.click()
         step(f"Project: {(select[0].inner_text() or '').strip()}")
+    elif select and re.fullmatch(r"(select\b.*)?", (select[0].inner_text() or "").strip(), re.I):
+        # Nothing chosen (empty or a "Select Project" placeholder) and no default project to pick.
+        names = []
+        try:
+            select[0].click()
+            names = page.get_by_role("option").all_inner_texts()
+            page.keyboard.press("Escape")
+        except PlaywrightError:
+            pass
+        raise FormValidationError(f"Set a default project in Settings (Sync the account's projects). Available: {names}")
     elif select is None:
         step("No project selector shown (single project pre-selected)")
 

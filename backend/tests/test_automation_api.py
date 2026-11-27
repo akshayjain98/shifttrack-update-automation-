@@ -105,10 +105,12 @@ def test_tracker_check_reads_live_state(db, svc, api_cfg, mock_state):
     assert SettingsService(db, api_cfg).tracker_state()["tracked_minutes"] == t["tracked_minutes"]
 
 
-def test_start_tracker_sends_web_app_payload(db, svc, mock_state):
+def test_start_tracker_sends_web_app_payload(db, svc, api_cfg, mock_state):
+    SettingsService(db, api_cfg).update({"default_form_values": {"project": "Manoj"}})
+    db.commit()
     ex = run(db, svc, ExecutionType.tracker_start)
     assert ex.execution_status == ExecutionStatus.success, ex.error_message
-    # default project "Manoj" -> p2, not billable -> ShiftTrack's own default reason
+    # project "Manoj" -> p2, not billable -> ShiftTrack's own default reason
     assert mock_state.starts == [{"workType": "Project", "project": "p2", "type": "Non-Billable",
                                   "nonBillableReason": "User don't have permission to work on a billable project"}]
     assert mock_state.tracker["isRunning"] is True

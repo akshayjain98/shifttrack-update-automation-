@@ -66,6 +66,16 @@ def _project_name(p: dict) -> str:
     return str(p.get("title") or p.get("name") or p.get("projectName") or p.get("_id") or "")
 
 
+def project_summary(p: dict) -> dict:
+    """What the dashboard keeps about a ShiftTrack project (see SettingsService.projects_catalog)."""
+    return {
+        "id": str(p["_id"]),
+        "name": _project_name(p),
+        "can_billable": bool(p.get("canBillable")),
+        "can_start_from_web": p.get("canStartFromWeb", True) is not False,
+    }
+
+
 def api_token_store(cfg: Settings, creds: AccountCredentials | None) -> SessionManager:
     """Each account keeps its own encrypted bearer token: <data>/browser/accounts/<id>/api_token.enc."""
     if creds is None:
@@ -188,7 +198,8 @@ class ShiftTrackApiClient:
         self.last_status = body.get("data") or {}
         return parse_state(body)
 
-    def projects(self) -> list[dict]:
+    def all_projects(self) -> list[dict]:
+        """Every project ShiftTrack lists for this employee, including ones that can't be started from the web."""
         if not self.employee_id:
             raise ConfigurationError("ShiftTrack did not return an employee id at sign-in; clear the session and retry")
         r = self._request("GET", PROJECTS_PATH.format(employee_id=self.employee_id))
@@ -197,26 +208,35 @@ class ShiftTrackApiClient:
         data = _json(r).get("data")
         if isinstance(data, dict):  # tolerate {data: {projects: [...]}}
             data = next((v for v in data.values() if isinstance(v, list)), [])
-        items = [p for p in (data or []) if isinstance(p, dict) and p.get("_id")]
-        return [p for p in items if p.get("canStartFromWeb", True) is not False]
+        return [p for p in (data or []) if isinstance(p, dict) and p.get("_id")]
 
-    def resolve_project(self, wanted: str) -> dict:
+    def projects(self) -> list[dict]:
+        """Projects the tracker can be started on from the web (what the web app's picker shows)."""
+        return [p for p in self.all_projects() if p.get("canStartFromWeb", True) is not False]
+
+    def resolve_project(self, wanted: str, project_id: str = "") -> dict:
         projects = self.projects()
         if not projects:
             raise FormValidationError("ShiftTrack lists no projects you can start from the web")
+        rx = re.compile(re.escape(wanted), re.I) if wanted else None
+        if project_id:
+            # Picked from the synced list: use that exact project, unless 'project' was edited to another one.
+            by_id = next((p for p in projects if str(p["_id"]) == project_id), None)
+            if by_id is not None and (rx is None or rx.search(_project_name(by_id))):
+                return by_id
         if not wanted:
             if len(projects) == 1:
                 return projects[0]
             raise FormValidationError(f"Set a default project in Settings. Available: {[_project_name(p) for p in projects]}")
-        rx = re.compile(re.escape(wanted), re.I)
         hits = [p for p in projects if p["_id"] == wanted or rx.search(_project_name(p))]
         if not hits:
             raise FormValidationError(f"No project matching '{wanted}'. Available: {[_project_name(p) for p in projects]}")
+        hits.sort(key=lambda p: _project_name(p).strip().lower() != wanted.strip().lower())  # exact name first
         return hits[0]
 
-    def start_payload(self, *, project: str, billing_type: str, reason: str) -> dict:
+    def start_payload(self, *, project: str, billing_type: str, reason: str, project_id: str = "") -> dict:
         """Build (and validate) the exact start request the web app would send."""
-        p = self.resolve_project(project)
+        p = self.resolve_project(project, project_id)
         can_bill = bool(p.get("canBillable"))
         if billing_type == "Billable" and not can_bill:
             raise FormValidationError(f"'Billable' is not allowed for project '{_project_name(p)}'")
@@ -231,13 +251,13 @@ class ShiftTrackApiClient:
         self.step(f"Project: {_project_name(p)}; work type: {billing_type}")
         return {"workType": "Project", "project": p["_id"], "type": billing_type, "nonBillableReason": reason}
 
-    def start(self, *, project: str, billing_type: str, reason: str) -> dict:
+    def start(self, *, project: str, billing_type: str, reason: str, project_id: str = "") -> dict:
         state = self.tracker_state()
         if state.is_running:
             raise FormValidationError(f"The tracker is already running (status {state.status}); not starting again")
         if state.status in FINISHED_STATUSES:
             raise FormValidationError(f"Today's session is already {state.status}; not starting a new one")
-        body = self.start_payload(project=project, billing_type=billing_type, reason=reason)
+        body = self.start_payload(project=project, billing_type=billing_type, reason=reason, project_id=project_id)
         r = self._request("POST", START_PATH, tracker=True, json=body)
         if not r.is_success or _json(r).get("success") is False:
             raise AutomationError(f"ShiftTrack rejected the start (HTTP {r.status_code}: {_message(r)})")

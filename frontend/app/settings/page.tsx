@@ -100,6 +100,11 @@ export default function SettingsPage() {
     api.settings().then(hydrate).catch(toast.error);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // A project picked under ShiftTrack accounts changes default_form_values: reload before showing them.
+  useEffect(() => {
+    if (tab === "shifttrack") api.settings().then(hydrate).catch(toast.error);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [tab]);
 
   const save = async (label: string, body: Record<string, unknown>, msg = "Settings saved") => {
     setBusy(label);
@@ -275,7 +280,7 @@ export default function SettingsPage() {
             </Card>
 
             <Card title="Default ShiftTrack form values">
-              <p className="mb-3 text-xs text-slate-500"><code>project</code>: part of the project name in the tracker&apos;s project list (e.g. Manoj). <code>billing_type</code>: Billable or Non-Billable. <code>non_billable_reason</code>: only needed if ShiftTrack asks for it. <code>hours</code>: Billable Hours (billable sessions only).</p>
+              <p className="mb-3 text-xs text-slate-500">Easiest: pick the project with <button type="button" className="underline" onClick={() => selectTab("accounts")}>ShiftTrack accounts → Sync → Projects</button>, which fills <code>project</code>, <code>project_id</code> and <code>billing_type</code> from the account&apos;s own ShiftTrack list. <code>project</code>: part of the project name in the tracker&apos;s project list. <code>billing_type</code>: Billable or Non-Billable. <code>non_billable_reason</code>: only needed if ShiftTrack asks for it. <code>hours</code>: Billable Hours (billable sessions only).</p>
               <div className="space-y-2">
                 {defaults.map(([k, v], i) => (
                   <div key={i} className="flex gap-2">

@@ -154,6 +154,20 @@ export interface GenerateResponse {
   update: DailyUpdate | null;
 }
 
+export interface ShiftTrackProject {
+  id: string;
+  name: string;
+  can_billable: boolean; // Billable allowed; Non-Billable then needs a reason
+  can_start_from_web: boolean;
+}
+
+export interface AccountProjects {
+  synced_at: string | null;
+  projects: ShiftTrackProject[];
+  // project_id is null when the stored default isn't one of the synced projects
+  default: { project_id: string | null; project: string; billing_type: string; non_billable_reason: string };
+}
+
 export interface ShiftTrackAccount {
   id: string;
   label: string;
@@ -164,5 +178,6 @@ export interface ShiftTrackAccount {
   api_verified: boolean;
   busy: boolean;
   today: { date: string | null; start_at: string | null; end_at: string | null; start_status: string | null; end_status: string | null };
+  projects: AccountProjects;
   created_at: string;
 }

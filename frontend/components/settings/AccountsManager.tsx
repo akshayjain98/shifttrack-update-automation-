@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { useToast } from "@/components/common/Toast";
 import { Alert, Button, Card, ConfirmDialog, Modal } from "@/components/common/ui";
+import { ProjectsPanel } from "@/components/settings/ProjectsPanel";
 import { api, selectAccount, selectedAccount } from "@/services/api";
 import type { AppSettings, ShiftTrackAccount } from "@/types";
 
@@ -18,6 +19,8 @@ export function AccountsManager({ settings }: { settings: AppSettings }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [remove, setRemove] = useState<ShiftTrackAccount | null>(null);
   const [testing, setTesting] = useState<Record<string, string>>({});
+  const [open, setOpen] = useState<string | null>(null); // account whose project list is expanded
+  const [syncing, setSyncing] = useState<string | null>(null);
 
   const load = useCallback(() => api.accounts().then(setAccounts).catch(toast.error), [toast]);
   useEffect(() => { load(); }, [load]);
@@ -35,6 +38,25 @@ export function AccountsManager({ settings }: { settings: AppSettings }) {
     }
   };
 
+  const replace = (a: ShiftTrackAccount) => setAccounts((xs) => xs?.map((x) => (x.id === a.id ? a : x)) ?? xs);
+
+  // Sign in as the account and pull its projects (billable / non-billable) from ShiftTrack.
+  const sync = async (id: string, quiet = false) => {
+    setSyncing(id);
+    try {
+      const a = await api.syncAccount(id);
+      replace(a);
+      setOpen(id);
+      if (!quiet) toast.success(`${a.label}: ${a.projects.projects.length} project(s) synced`);
+      return a;
+    } catch (e) {
+      toast.error(e);
+      return null;
+    } finally {
+      setSyncing(null);
+    }
+  };
+
   const save = async () => {
     if (!form) return;
     const body = {
@@ -42,10 +64,30 @@ export function AccountsManager({ settings }: { settings: AppSettings }) {
       ...(form.username.trim() ? { username: form.username.trim() } : {}),
       ...(form.password ? { password: form.password } : {}),
     };
-    await act("save", () => (form.id ? api.updateAccount(form.id, body)
-      : api.createAccount({ ...body, username: form.username.trim(), password: form.password })),
-      form.id ? "Account saved" : "Account added. Run Test login to verify it.");
-    setForm(null);
+    if (form.id) {
+      await act("save", () => api.updateAccount(form.id!, body), "Account saved");
+      setForm(null);
+      return;
+    }
+    setBusy("save");
+    let created: ShiftTrackAccount | null = null;
+    try {
+      created = await api.createAccount({ ...body, username: form.username.trim(), password: form.password });
+      setForm(null);
+      await load();
+    } catch (e) {
+      toast.error(e);
+    } finally {
+      setBusy(null);
+    }
+    if (!created) return;
+    // Connect right away: verifies the login and loads this account's own projects.
+    const synced = await sync(created.id, true);
+    if (synced) {
+      toast.success(synced.projects.default.project_id
+        ? `${synced.label} added and synced`
+        : `${synced.label} added and synced. Pick the project to automate.`);
+    }
   };
 
   const test = async (acc: ShiftTrackAccount) => {
@@ -86,7 +128,7 @@ export function AccountsManager({ settings }: { settings: AppSettings }) {
           {accounts.map((a) => {
             const t = testing[a.id];
             return (
-              <li key={a.id} className="flex flex-col gap-2 py-3 md:flex-row md:items-center md:justify-between">
+              <li key={a.id} className="flex flex-col gap-2 py-3 md:flex-row md:flex-wrap md:items-center md:justify-between">
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2 font-medium">
                     {a.label}
@@ -102,11 +144,23 @@ export function AccountsManager({ settings }: { settings: AppSettings }) {
                     {a.today.date && ` · today: start ${a.today.start_status}, end ${a.today.end_status}`}
                     {a.busy && " · job running"}
                   </div>
+                  <div className="text-xs text-slate-500">
+                    {!a.projects.synced_at ? <span className="text-amber-700">projects not synced</span>
+                      : a.projects.default.project_id
+                        ? <>project: <b className="font-medium text-slate-700">{a.projects.projects.find((p) => p.id === a.projects.default.project_id)?.name}</b> · {a.projects.default.billing_type}</>
+                        : <span className="text-amber-700">no default project picked</span>}
+                  </div>
                   {t && t !== "running" && (
                     <div className={`text-xs ${t === "ok" ? "text-emerald-700" : "text-red-700"}`}>{t === "ok" ? "Login OK" : `Login failed: ${t}`}</div>
                   )}
                 </div>
                 <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" loading={syncing === a.id} disabled={a.busy || t === "running"}
+                    title="Load this account's projects (billable / non-billable) and tracker from ShiftTrack"
+                    onClick={() => sync(a.id)}>Sync</Button>
+                  <Button variant="ghost" onClick={() => setOpen(open === a.id ? null : a.id)} aria-expanded={open === a.id}>
+                    Projects {open === a.id ? "▴" : "▾"}
+                  </Button>
                   <Button variant="secondary" loading={t === "running"} disabled={browserMode && !a.is_default}
                     onClick={() => test(a)}>Test login</Button>
                   {a.id !== viewing && settings.multi_account && a.is_active && (
@@ -124,6 +178,11 @@ export function AccountsManager({ settings }: { settings: AppSettings }) {
                   )}
                   {(!a.is_default || accounts.length === 1) && <Button variant="ghost" onClick={() => setRemove(a)}>Delete</Button>}
                 </div>
+                {open === a.id && (
+                  <div className="w-full md:basis-full">
+                    <ProjectsPanel account={a} timezone={settings.timezone} onChange={replace} />
+                  </div>
+                )}
               </li>
             );
           })}

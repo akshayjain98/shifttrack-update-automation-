@@ -11,15 +11,39 @@ from app.api.v1.endpoints.settings import _hint
 from app.api.deps import current_user
 from app.automation.api_client import api_token_store
 from app.core.config import get_settings
-from app.core.database import account_lock_held, get_db
+from app.automation.errors import AuthenticationError, AutomationError, ManualInterventionRequired
+from app.core.database import BrowserBusyError, account_lock_held, get_db
 from app.models import ShiftTrackAccount
 from app.repositories.account_repository import AccountRepository
 from app.repositories.execution_repository import ExecutionRepository
-from app.schemas.account import AccountCreate, AccountOut, AccountToday, AccountUpdate
+from app.schemas.account import (
+    AccountCreate,
+    AccountOut,
+    AccountProjects,
+    AccountToday,
+    AccountUpdate,
+    DefaultProjectIn,
+    DefaultProjectOut,
+)
+from app.services.project_sync import sync_account
 from app.services.settings_service import SettingsService
-from app.utils.helpers import local_today
+from app.utils.helpers import local_today, sanitize_error
 
 router = APIRouter(prefix="/accounts", tags=["accounts"], dependencies=[Depends(current_user)])
+
+
+def _projects(s: SettingsService) -> AccountProjects:
+    catalog, vals, chosen = s.projects_catalog(), s.default_form_values(), s.default_project()
+    return AccountProjects(
+        synced_at=catalog.get("synced_at"),
+        projects=catalog.get("projects", []),
+        default=DefaultProjectOut(
+            project_id=chosen["id"] if chosen else None,
+            project=str(vals.get("project") or ""),
+            billing_type=str(vals.get("billing_type") or "Non-Billable"),
+            non_billable_reason=str(vals.get("non_billable_reason") or ""),
+        ),
+    )
 
 
 def _out(db: Session, acc: ShiftTrackAccount) -> AccountOut:
@@ -31,7 +55,7 @@ def _out(db: Session, acc: ShiftTrackAccount) -> AccountOut:
         id=str(acc.id), label=acc.label, username_hint=_hint(acc.username), is_active=acc.is_active,
         is_default=acc.is_default, automation_enabled=s.automation_enabled(), api_verified=s.api_verified(),
         busy=bool(ExecutionRepository(db, acc.id).running()) or account_lock_held(acc.id),
-        today=today, created_at=acc.created_at,
+        today=today, projects=_projects(s), created_at=acc.created_at,
     )
 
 
@@ -107,6 +131,37 @@ def make_default(account_id: uuid.UUID, db: Session = Depends(get_db)) -> Accoun
     if not acc.is_active:
         raise HTTPException(status.HTTP_409_CONFLICT, "Enable the account before making it the default")
     AccountRepository(db).make_default(acc)
+    db.commit()
+    return _out(db, acc)
+
+
+@router.post("/{account_id}/sync", response_model=AccountOut)
+def sync_projects(account_id: uuid.UUID, db: Session = Depends(get_db)) -> AccountOut:
+    """Sign in as the account and fetch its projects (with billing rules) and live tracker from ShiftTrack."""
+    acc = _get(db, account_id)
+    try:
+        sync_account(get_settings(), acc.id)
+    except BrowserBusyError:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A job is running for this account. Try again when it has finished.") from None
+    except AuthenticationError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, sanitize_error(str(exc))) from None
+    except ManualInterventionRequired as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, sanitize_error(str(exc))) from None
+    except AutomationError as exc:
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, sanitize_error(str(exc))) from None
+    db.expire_all()
+    return _out(db, acc)
+
+
+@router.put("/{account_id}/default-project", response_model=AccountOut)
+def set_default_project(account_id: uuid.UUID, body: DefaultProjectIn, db: Session = Depends(get_db)) -> AccountOut:
+    """Pick, from the synced list, the project (and work type) the automation starts the tracker on."""
+    acc = _get(db, account_id)
+    try:
+        SettingsService(db, get_settings(), account_id=acc.id).set_default_project(
+            body.project_id, billing_type=body.billing_type, reason=body.non_billable_reason)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc)) from None
     db.commit()
     return _out(db, acc)
 

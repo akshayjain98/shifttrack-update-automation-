@@ -10,7 +10,7 @@ from typing import Any
 
 from playwright.sync_api import Page
 
-from app.automation.api_client import END_PATH
+from app.automation.api_client import END_PATH, project_summary
 from app.automation import authentication, form_detector, form_filler, navigation, submission, tracker
 from app.automation.authentication import settle
 from app.automation.credentials import AccountCredentials
@@ -170,8 +170,7 @@ class ApiBackend:
     def inspect(self) -> dict:
         """API counterpart of 'Inspect form': who we are, the live tracker and the startable projects."""
         state = self.tracker_state()
-        projects = [{"id": p["_id"], "name": str(p.get("title") or p.get("name") or ""), "can_billable": bool(p.get("canBillable"))}
-                    for p in self.client.projects()]
+        projects = [project_summary(p) for p in self.client.projects()]
         self.client.step(f"{len(projects)} project(s) can be started from the web")
         return {"mode": "api", "form_found": True, "tracker": state.as_dict(), "projects": projects,
                 "default_project": self.defaults.get("project")}
@@ -184,6 +183,7 @@ class ApiBackend:
             project=str(self.defaults.get("project") or ""),
             billing_type=str(self.defaults.get("billing_type") or "Non-Billable"),
             reason=str(self.defaults.get("non_billable_reason") or ""),
+            project_id=str(self.defaults.get("project_id") or ""),
         )
 
     def prepare(self, data: UpdateData) -> dict[str, Any]:

@@ -78,7 +78,8 @@ def test_missed_start_is_not_run_late(db):
 @pytest.mark.browser
 def test_full_day_start_then_end_after_minimum(db, mock_state, verified_mapping):
     """Start -> end attempted too early (re-planned) -> end after 8h30m tracked."""
-    SettingsService(db).update({"automation_enabled": True, "tracker_work_days": [1, 2, 3, 4, 5, 6, 7]})
+    SettingsService(db).update({"automation_enabled": True, "tracker_work_days": [1, 2, 3, 4, 5, 6, 7],
+                                "default_form_values": {"project": "Manoj"}})
     db.commit()
     cfg = get_settings().model_copy(update={"auto_submit": True})
     w = SchedulerWorker(svc=AutomationService(cfg))

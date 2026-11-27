@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime
 
+from typing import Literal
+
 from pydantic import BaseModel, Field, field_validator
 
 
@@ -35,6 +37,32 @@ class AccountToday(BaseModel):
     end_status: str | None = None
 
 
+class ProjectOut(BaseModel):
+    id: str
+    name: str
+    can_billable: bool              # Billable allowed (Non-Billable then needs a reason)
+    can_start_from_web: bool = True  # False: ShiftTrack's web tracker doesn't offer it
+
+
+class DefaultProjectOut(BaseModel):
+    project_id: str | None = None   # None: not one of the synced projects
+    project: str = ""               # the stored name ("contains" match)
+    billing_type: str = "Non-Billable"
+    non_billable_reason: str = ""
+
+
+class AccountProjects(BaseModel):
+    synced_at: str | None = None
+    projects: list[ProjectOut] = []
+    default: DefaultProjectOut = DefaultProjectOut()
+
+
+class DefaultProjectIn(BaseModel):
+    project_id: str = Field(min_length=1, max_length=100)
+    billing_type: Literal["Billable", "Non-Billable"] = "Non-Billable"
+    non_billable_reason: str = Field(default="", max_length=500)
+
+
 class AccountOut(BaseModel):
     """Never contains the password."""
 
@@ -47,4 +75,5 @@ class AccountOut(BaseModel):
     api_verified: bool
     busy: bool = False
     today: AccountToday = AccountToday()
+    projects: AccountProjects = AccountProjects()
     created_at: datetime

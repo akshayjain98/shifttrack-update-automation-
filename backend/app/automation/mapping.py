@@ -255,7 +255,11 @@ DEFAULT_FIELD_MAPPING: dict = {
 }
 
 DEFAULT_FORM_VALUES: dict[str, str] = {
-    "project": "Manoj",            # matched as "contains" against the tracker's project list
+    # Picked per account from the synced project list (Settings -> ShiftTrack accounts -> Sync).
+    # "project" is matched as "contains" against the tracker's project list; "project_id" (API mode)
+    # pins the exact project picked from the list.
+    "project": "",
+    "project_id": "",
     "billing_type": "Non-Billable",
     "non_billable_reason": "",
     "hours": "",

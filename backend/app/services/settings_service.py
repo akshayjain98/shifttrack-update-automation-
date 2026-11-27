@@ -34,6 +34,7 @@ K_TRACKER_PLAN = "tracker_plan"
 K_TRACKER_STATE = "tracker_state"
 K_SHIFTTRACK_MODE = "shifttrack_mode"          # "api" | "browser"; overrides SHIFTTRACK_MODE from .env
 K_API_VERIFIED = "api_verified"  # account fingerprint of the last successful API-mode tracker read
+K_PROJECTS = "shifttrack_projects"  # projects synced from ShiftTrack: {synced_at, projects: [...]}
 
 # Settings that belong to one ShiftTrack account; everything else is global (mode, AI consent,
 # browser field mapping). Keep in sync with migrations/versions/0002_accounts.py.
@@ -53,6 +54,7 @@ ACCOUNT_KEYS = {
     K_TRACKER_PLAN,
     K_TRACKER_STATE,
     K_API_VERIFIED,
+    K_PROJECTS,
 }
 
 EDITABLE_KEYS = {
@@ -134,6 +136,25 @@ class SettingsService:
 
     def default_form_values(self) -> dict[str, Any]:
         return {**DEFAULT_FORM_VALUES, **(self.repo.get(K_DEFAULT_FORM_VALUES) or {})}
+
+    def projects_catalog(self) -> dict:
+        """The account's ShiftTrack projects from the last sync: {synced_at, projects: [{id, name, ...}]}."""
+        return dict(self.repo.get(K_PROJECTS) or {})
+
+    def default_project(self) -> dict | None:
+        """The synced project the automation starts on, or None (not synced / no match / ambiguous)."""
+        projects = [p for p in self.projects_catalog().get("projects", []) if p.get("can_start_from_web", True)]
+        vals = self.default_form_values()
+        pid, name = str(vals.get("project_id") or ""), str(vals.get("project") or "").strip().lower()
+        if pid:
+            hit = next((p for p in projects if p["id"] == pid), None)
+            if hit and (not name or name in hit["name"].lower()):
+                return hit
+        if name:
+            hits = sorted((p for p in projects if p["id"] == name or name in p["name"].lower()),
+                          key=lambda p: p["name"].lower() != name)
+            return hits[0] if hits else None
+        return projects[0] if len(projects) == 1 else None
 
     def api_verified(self) -> bool:
         """API mode is verified once login + tracker status worked for this account."""
@@ -299,3 +320,36 @@ class SettingsService:
 
     def clear_api_verified(self) -> None:
         self.repo.set(K_API_VERIFIED, None)
+
+    def set_projects_catalog(self, projects: list[dict], synced_at: str) -> None:
+        """Store a fresh project list. With exactly one startable project and none chosen yet, it becomes the default."""
+        self.repo.set(K_PROJECTS, {"synced_at": synced_at, "projects": projects})
+        startable = [p for p in projects if p.get("can_start_from_web", True)]
+        vals = self.default_form_values()
+        if len(startable) == 1 and not vals.get("project") and not vals.get("project_id"):
+            only = startable[0]
+            billing = str(vals.get("billing_type") or "Non-Billable") if only.get("can_billable") else "Non-Billable"
+            try:
+                self.set_default_project(only["id"], billing_type=billing, reason=str(vals.get("non_billable_reason") or ""))
+            except ValueError:
+                pass  # needs a choice from the user (e.g. a Non-Billable reason); the dashboard asks for it
+
+    def set_default_project(self, project_id: str, *, billing_type: str, reason: str = "") -> dict:
+        """Make a synced project the one the automation starts on, validated like ShiftTrack's start form."""
+        p = next((x for x in self.projects_catalog().get("projects", []) if x["id"] == project_id), None)
+        if p is None:
+            raise ValueError("Unknown project: sync the account's projects first")
+        if not p.get("can_start_from_web", True):
+            raise ValueError(f"'{p['name']}' can't be started from the web tracker")
+        if billing_type not in ("Billable", "Non-Billable"):
+            raise ValueError("billing_type must be 'Billable' or 'Non-Billable'")
+        if billing_type == "Billable" and not p.get("can_billable"):
+            raise ValueError(f"'Billable' is not allowed for project '{p['name']}'")
+        reason = reason.strip()
+        if billing_type == "Non-Billable" and p.get("can_billable") and not reason:
+            raise ValueError(f"ShiftTrack requires a 'Reason for Non-Billable' for '{p['name']}'")
+        stored = dict(self.repo.get(K_DEFAULT_FORM_VALUES) or {})
+        stored.update({"project": p["name"], "project_id": p["id"], "billing_type": billing_type,
+                       "non_billable_reason": reason if billing_type == "Non-Billable" else ""})
+        self.repo.set(K_DEFAULT_FORM_VALUES, stored)
+        return p
