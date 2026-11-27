@@ -7,6 +7,26 @@ import { Alert, Button, Card, ConfirmDialog, PageHeader } from "@/components/com
 import { api } from "@/services/api";
 import type { AppSettings } from "@/types";
 
+const TABS = [
+  { id: "tracker", label: "Tracker automation", hint: "Windows, work days, minimum hours" },
+  { id: "updates", label: "Updates", hint: "Your update list and AI" },
+  { id: "shifttrack", label: "ShiftTrack", hint: "Mode, project defaults, account" },
+  { id: "mapping", label: "Field mapping", hint: "Browser mode selectors" },
+  { id: "account", label: "Dashboard password", hint: "Sign-in for this dashboard" },
+] as const;
+type TabId = (typeof TABS)[number]["id"];
+const isTab = (x: string): x is TabId => TABS.some((t) => t.id === x);
+
+function tabBadge(id: TabId, s: AppSettings): { kind: "ok" | "warn" | "muted"; text: string } | null {
+  if (id === "tracker") return s.automation_enabled ? { kind: "ok", text: "On" } : { kind: "muted", text: "Off" };
+  if (id === "shifttrack") {
+    const ok = s.shifttrack_mode === "api" ? s.api_verified : s.field_mapping_verified;
+    return { kind: ok ? "ok" : "warn", text: s.shifttrack_mode === "api" ? "API" : "Browser" };
+  }
+  if (id === "mapping") return s.shifttrack_mode === "api" ? { kind: "muted", text: "Unused" } : s.field_mapping_verified ? { kind: "ok", text: "Verified" } : { kind: "warn", text: "Unverified" };
+  return null;
+}
+
 const poolItems = (t: string) => t.split("\n").map((x) => x.replace(/^\s*\d+[.)]\s*/, "").trim()).filter(Boolean);
 const poolLines = (t: string) => poolItems(t).length;
 const poolShort = (t: string) => poolItems(t).filter((x) => x.length < 50).length;
@@ -21,6 +41,19 @@ export default function SettingsPage() {
   const [confirm, setConfirm] = useState<"reset" | "verify" | "consent" | null>(null);
   const [pw, setPw] = useState({ current: "", next: "" });
   const [pool, setPool] = useState("");
+  const [tab, setTab] = useState<TabId>("tracker");
+
+  // The tab lives in the URL hash (/settings#shifttrack) so links and reloads keep it.
+  useEffect(() => {
+    const read = () => { const h = window.location.hash.slice(1); if (isTab(h)) setTab(h); };
+    read();
+    window.addEventListener("hashchange", read);
+    return () => window.removeEventListener("hashchange", read);
+  }, []);
+  const selectTab = (id: TabId) => {
+    setTab(id);
+    window.history.replaceState(null, "", `#${id}`);
+  };
 
   const hydrate = (x: AppSettings) => {
     setS(x);
@@ -58,203 +91,238 @@ export default function SettingsPage() {
   return (
     <>
       <PageHeader title="Settings" subtitle="Secrets and credentials live only in .env and are never shown here" />
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <Card title="Tracker automation" className="lg:col-span-2">
-          <label className="mb-4 flex items-center gap-2 text-sm">
-            <input type="checkbox" checked={s.automation_enabled} onChange={(e) => save("auto", { automation_enabled: e.target.checked })} />
-            <span><b>Start and end my ShiftTrack tracker automatically</b> on work days</span>
-          </label>
-          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-            <div>
-              <label className="label" htmlFor="sw">Start between ({s.timezone})</label>
-              <input id="sw" className="input font-mono" value={tk.start} onChange={(e) => setTk({ ...tk, start: e.target.value })} placeholder="09:50-10:00" />
-            </div>
-            <div>
-              <label className="label" htmlFor="ew">End between</label>
-              <input id="ew" className="input font-mono" value={tk.end} onChange={(e) => setTk({ ...tk, end: e.target.value })} placeholder="18:00-18:30" />
-            </div>
-            <div>
-              <label className="label" htmlFor="mh">Minimum tracked hours before ending</label>
-              <input id="mh" type="number" step="0.25" min="0" max="16" className="input" value={tk.minH} onChange={(e) => setTk({ ...tk, minH: e.target.value })} />
-            </div>
-          </div>
-          <p className="mt-2 text-xs text-slate-500">A new random moment is picked inside each window every day. The session is only ended once ShiftTrack shows at least the minimum tracked time; if it is not reached at the planned end, the end moves to when it will be (plus 1-4 random minutes).</p>
-          <div className="mt-4">
-            <span className="label">Work days <span className="font-normal text-slate-500">(Saturday here = every Saturday; for 2nd/4th Saturdays leave it off and use the Calendar page)</span></span>
-            <div className="flex flex-wrap gap-2">
-              {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => {
-                const n = i + 1, on = tk.days.includes(n);
-                return (
-                  <button key={d} type="button" onClick={() => setTk({ ...tk, days: on ? tk.days.filter((x) => x !== n) : [...tk.days, n].sort() })}
-                    className={`rounded-lg px-3 py-1.5 text-sm ${on ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600"}`}>{d}</button>
-                );
-              })}
-            </div>
-          </div>
-          <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
-            <div>
-              <label className="label" htmlFor="skip">Extra skip dates (easier: click a day on the Calendar page)</label>
-              <input id="skip" className="input font-mono" value={tk.skip} onChange={(e) => setTk({ ...tk, skip: e.target.value })} placeholder="2026-12-25, 2026-12-31" />
-            </div>
-            <div>
-              <label className="label" htmlFor="fb">Fallback update text (only used if your update list is empty)</label>
-              <textarea id="fb" rows={2} className="input" value={tk.fallback} onChange={(e) => setTk({ ...tk, fallback: e.target.value })}
-                placeholder="Used only if you did not write today's update. Empty = the session is NOT ended without an update." />
-            </div>
-          </div>
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <Button loading={busy === "tracker"} onClick={() => save("tracker", {
-              tracker_start_window: tk.start, tracker_end_window: tk.end,
-              tracker_min_work_minutes: Math.round(parseFloat(tk.minH || "0") * 60), tracker_work_days: tk.days,
-              tracker_skip_dates: tk.skip.split(",").map((x) => x.trim()).filter(Boolean), fallback_update_text: tk.fallback,
-            })}>Save tracker settings</Button>
-            <span className="text-xs text-slate-500">Project and work type used when starting: see <b>Default ShiftTrack form values</b> (project, billing_type, non_billable_reason).</span>
-          </div>
-          <div className="mt-4">
-            <Alert kind={s.auto_submit_effective ? "info" : "warning"}>
-              Automatic End Session is <b>{s.auto_submit_effective ? "ON" : "OFF"}</b>.{" "}
-              {s.auto_submit_env
-                ? (s.shifttrack_mode === "api" ? s.api_verified : s.field_mapping_verified) ? "At the end time the update is submitted and the session ended without asking." : s.shifttrack_mode === "api" ? "AUTO_SUBMIT=true, but it stays off until a successful API connection test." : "AUTO_SUBMIT=true, but it stays off until the mapping is verified."
-                : "Set AUTO_SUBMIT=true in .env. Until then the end time only prepares a preview and waits for your approval (the tracker keeps running)."}
-            </Alert>
-          </div>
-        </Card>
-
-        <Card title="My update list" className="lg:col-span-2"
-          actions={<Button loading={busy === "pool"} disabled={pool === s.update_pool.join("\n")}
-            onClick={() => save("pool", { update_pool: poolItems(pool) }, "Update list saved")}>Save list</Button>}>
-          <p className="mb-3 text-sm text-slate-600">
-            One update per line ({poolLines(pool)} saved/entered). On every working day without an update you wrote yourself, one of these is picked
-            <b> at random</b> (never one used in the last 10 days) and submitted when the session ends. Each must be at least 50 characters.
-          </p>
-          <textarea className="input h-72 text-sm" spellCheck value={pool} onChange={(e) => setPool(e.target.value)}
-            placeholder="Attended the daily stand-up meeting and shared my progress with the team..." />
-          {poolShort(pool) > 0 && <p className="mt-1 text-xs text-amber-700">{poolShort(pool)} line(s) shorter than 50 characters.</p>}
-        </Card>
-
-        <Card title="AI rewriting">
-          <p className="mb-3 text-sm text-slate-600">
-            Provider from .env: <b>{s.ai_enabled_env ? `${s.ai_provider} / ${s.ai_model}` : "disabled (AI_ENABLED=false)"}</b>
-          </p>
-          <label className="flex items-start gap-2 text-sm">
-            <input type="checkbox" className="mt-1" disabled={!s.ai_enabled_env} checked={s.ai_consent}
-              onChange={(e) => (e.target.checked ? setConfirm("consent") : save("ai", { ai_consent: false }))} />
-            <span>I authorise sending my daily notes to the configured AI provider. Without this, only the local deterministic formatter is used.</span>
-          </label>
-        </Card>
-
-        <Card title="Default ShiftTrack form values">
-          <p className="mb-3 text-xs text-slate-500"><code>project</code>: part of the project name in the tracker&apos;s project list (e.g. Manoj). <code>billing_type</code>: Billable or Non-Billable. <code>non_billable_reason</code>: only needed if ShiftTrack asks for it. <code>hours</code>: Billable Hours (billable sessions only).</p>
-          <div className="space-y-2">
-            {defaults.map(([k, v], i) => (
-              <div key={i} className="flex gap-2">
-                <input className="input w-40 font-mono" value={k} onChange={(e) => setDefaults(defaults.map((d, j) => (j === i ? [e.target.value, d[1]] : d)))} />
-                <input className="input" value={v} onChange={(e) => setDefaults(defaults.map((d, j) => (j === i ? [d[0], e.target.value] : d)))} />
-                <Button variant="ghost" onClick={() => setDefaults(defaults.filter((_, j) => j !== i))} aria-label="Remove">✕</Button>
-              </div>
-            ))}
-          </div>
-          <div className="mt-3 flex gap-2">
-            <Button variant="secondary" onClick={() => setDefaults([...defaults, ["", ""]])}>Add value</Button>
-            <Button loading={busy === "defaults"} onClick={() => save("defaults", { default_form_values: Object.fromEntries(defaults.filter(([k]) => k.trim())) })}>Save values</Button>
-          </div>
-        </Card>
-
-        <Card title="ShiftTrack connection mode" className="lg:col-span-2">
-          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-            {([
-              ["api", "Direct API (recommended)", "Sends the same requests the ShiftTrack web app sends. Fast, no browser. Preview shows the exact request; no screenshots."],
-              ["browser", "Browser (Playwright)", "Opens ShiftTrack in a headless browser and clicks through the UI using the field mapping below. Slower, with screenshots. Use as a fallback."],
-            ] as const).map(([mode, title, text]) => {
-              const on = s.shifttrack_mode === mode;
-              return (
-                <button key={mode} type="button" disabled={busy === "mode" || on}
-                  onClick={() => save("mode", { shifttrack_mode: mode }, `Switched to ${mode === "api" ? "direct API" : "browser"} mode`)}
-                  className={`rounded-lg border p-3 text-left text-sm ${on ? "border-brand-600 bg-brand-50 ring-1 ring-brand-600" : "border-slate-200 hover:border-slate-400"}`}>
-                  <div className="flex items-center gap-2 font-medium">
-                    <input type="radio" readOnly checked={on} /> {title}
-                  </div>
-                  <p className="mt-1 text-xs text-slate-600">{text}</p>
-                </button>
-              );
-            })}
-          </div>
-          <div className="mt-3">
-            {s.shifttrack_mode === "api" ? (
-              <Alert kind={s.api_verified ? "success" : "warning"}>
-                {s.api_verified
-                  ? "API connection verified for this account. Submissions and automatic End Session are allowed."
-                  : "Not verified yet: run Test connection / login on the dashboard once. Submissions stay blocked until then."}
-              </Alert>
-            ) : (
-              <Alert kind={s.field_mapping_verified ? "success" : "warning"}>
-                {s.field_mapping_verified ? "Browser mode with a verified field mapping." : "Browser mode needs a verified field mapping (see Field mapping below) before submissions."}
-              </Alert>
-            )}
-          </div>
-          <p className="mt-2 text-xs text-slate-500">
-            Applies from the next job (a job that is already running finishes in its current mode). Default from .env: SHIFTTRACK_MODE={s.shifttrack_mode_env}.
-          </p>
-        </Card>
-
-        <Card title="Environment (read-only)">
-          <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-            <dt className="text-slate-500">ShiftTrack URL</dt><dd className="truncate">{s.shifttrack_url}</dd>
-            <dt className="text-slate-500">ShiftTrack account</dt><dd>{s.shifttrack_configured ? s.shifttrack_username_hint : <span className="text-red-700">not configured</span>}</dd>
-            <dt className="text-slate-500">Environment</dt><dd>{s.app_env}</dd>
-            <dt className="text-slate-500">Mode</dt><dd>{s.shifttrack_mode === "api" ? `Direct API${s.api_verified ? " (verified)" : " (not verified yet)"}` : "Browser (Playwright)"}</dd>
-            <dt className="text-slate-500">Browser</dt><dd>{s.browser_headless ? "headless" : "headed"}, {s.browser_timeout} ms timeout</dd>
-          </dl>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Button variant="secondary" loading={busy === "clear"} onClick={async () => {
-              setBusy("clear");
-              try { await api.clearSession(); toast.success("Stored ShiftTrack browser session cleared"); } catch (e) { toast.error(e); } finally { setBusy(null); }
-            }}>Clear stored ShiftTrack session</Button>
-          </div>
-        </Card>
-
-        <Card title="Field mapping" className="lg:col-span-2"
-          actions={<>
-            <Button variant="ghost" onClick={() => setConfirm("reset")}>Reset to defaults</Button>
-            <Button variant="secondary" loading={busy === "mapping"} disabled={!!mappingError || !mappingDirty} onClick={() => save("mapping", { field_mapping: JSON.parse(mappingText) }, "Mapping saved (verification reset)")}>Save mapping</Button>
-          </>}>
-          <div className="mb-3">
-            <Alert kind={s.field_mapping_verified ? "success" : "warning"}>
-              {s.field_mapping_verified ? (
-                <span>Mapping verified. <button className="underline" onClick={() => save("verify", { field_mapping_verified: false }, "Verification revoked")}>Revoke</button></span>
-              ) : (
+      <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
+        <nav aria-label="Settings sections" className="-mx-1 flex gap-1 overflow-x-auto pb-1 lg:sticky lg:top-4 lg:mx-0 lg:w-56 lg:shrink-0 lg:flex-col lg:overflow-visible lg:pb-0">
+          {TABS.map((t) => {
+            const active = tab === t.id;
+            const badge = tabBadge(t.id, s);
+            return (
+              <button key={t.id} type="button" onClick={() => selectTab(t.id)} aria-current={active ? "page" : undefined}
+                className={`flex shrink-0 items-center justify-between gap-2 rounded-lg px-3 py-2 text-left text-sm whitespace-nowrap ${active ? "bg-brand-50 font-medium text-brand-700" : "text-slate-600 hover:bg-slate-100"}`}>
                 <span>
-                  Not verified. Login selectors were checked against the live site; the work-update form was derived from ShiftTrack&apos;s code and must be confirmed
-                  with <b>Inspect form</b> and a <b>Fill form</b> preview before any submission.{" "}
-                  <button className="font-medium underline" onClick={() => setConfirm("verify")}>Mark as verified</button>
+                  {t.label}
+                  <span className="hidden text-xs font-normal text-slate-500 lg:block">{t.hint}</span>
                 </span>
-              )}
-            </Alert>
-          </div>
-          <textarea className="input h-[480px] font-mono text-xs" spellCheck={false} value={mappingText} onChange={(e) => setMappingText(e.target.value)} />
-          {mappingError && <p className="mt-1 text-xs text-red-700">Invalid JSON: {mappingError}</p>}
-          <details className="mt-3 text-xs text-slate-600">
-            <summary className="cursor-pointer font-medium">Mapping reference</summary>
-            <ul className="mt-2 list-inside list-disc space-y-1">
-              <li><code>navigation</code>: steps <code>goto</code> (path), <code>click</code>/<code>wait_for</code> (locator), <code>wait_ms</code>.</li>
-              <li>Locator = <code>{"{ candidates: [ {css|role+name|label|placeholder|text|title, exact?, nth?} ] }"}</code>, first visible wins.</li>
-              <li>Field <code>type</code>: text, textarea, select, mui_select, autocomplete, radio, checkbox, date (<code>date_mode</code> fill/verify/skip).</li>
-              <li>Field <code>source</code>: content (final text), date (<code>format</code>), form_value (<code>value_key</code>), literal (<code>value</code>). Optional <code>when: {"{field, equals}"}</code>.</li>
-              <li><code>success</code>: <code>response_url_contains</code> + methods and/or <code>text_any</code>. Without evidence the result is “uncertain”.</li>
-            </ul>
-          </details>
-        </Card>
+                {badge && <span className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${badge.kind === "ok" ? "bg-emerald-100 text-emerald-800" : badge.kind === "warn" ? "bg-amber-100 text-amber-800" : "bg-slate-100 text-slate-600"}`}>{badge.text}</span>}
+              </button>
+            );
+          })}
+        </nav>
 
-        <Card title="Dashboard password">
-          <div className="space-y-3">
-            <input type="password" className="input" placeholder="Current password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
-            <input type="password" className="input" placeholder="New password (min 12 characters)" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
-            <Button disabled={!pw.current || pw.next.length < 12} loading={busy === "pw"} onClick={async () => {
-              setBusy("pw");
-              try { await api.changePassword(pw.current, pw.next); setPw({ current: "", next: "" }); toast.success("Password changed"); } catch (e) { toast.error(e); } finally { setBusy(null); }
-            }}>Change password</Button>
-          </div>
-        </Card>
+        <div className="min-w-0 flex-1 space-y-6">
+          {tab === "tracker" && (
+            <>
+            <Card title="Tracker automation">
+              <label className="mb-4 flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={s.automation_enabled} onChange={(e) => save("auto", { automation_enabled: e.target.checked })} />
+                <span><b>Start and end my ShiftTrack tracker automatically</b> on work days</span>
+              </label>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div>
+                  <label className="label" htmlFor="sw">Start between ({s.timezone})</label>
+                  <input id="sw" className="input font-mono" value={tk.start} onChange={(e) => setTk({ ...tk, start: e.target.value })} placeholder="09:50-10:00" />
+                </div>
+                <div>
+                  <label className="label" htmlFor="ew">End between</label>
+                  <input id="ew" className="input font-mono" value={tk.end} onChange={(e) => setTk({ ...tk, end: e.target.value })} placeholder="18:00-18:30" />
+                </div>
+                <div>
+                  <label className="label" htmlFor="mh">Minimum tracked hours before ending</label>
+                  <input id="mh" type="number" step="0.25" min="0" max="16" className="input" value={tk.minH} onChange={(e) => setTk({ ...tk, minH: e.target.value })} />
+                </div>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">A new random moment is picked inside each window every day. The session is only ended once ShiftTrack shows at least the minimum tracked time; if it is not reached at the planned end, the end moves to when it will be (plus 1-4 random minutes).</p>
+              <div className="mt-4">
+                <span className="label">Work days <span className="font-normal text-slate-500">(Saturday here = every Saturday; for 2nd/4th Saturdays leave it off and use the Calendar page)</span></span>
+                <div className="flex flex-wrap gap-2">
+                  {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d, i) => {
+                    const n = i + 1, on = tk.days.includes(n);
+                    return (
+                      <button key={d} type="button" onClick={() => setTk({ ...tk, days: on ? tk.days.filter((x) => x !== n) : [...tk.days, n].sort() })}
+                        className={`rounded-lg px-3 py-1.5 text-sm ${on ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-600"}`}>{d}</button>
+                    );
+                  })}
+                </div>
+              </div>
+              <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div>
+                  <label className="label" htmlFor="skip">Extra skip dates (easier: click a day on the Calendar page)</label>
+                  <input id="skip" className="input font-mono" value={tk.skip} onChange={(e) => setTk({ ...tk, skip: e.target.value })} placeholder="2026-12-25, 2026-12-31" />
+                </div>
+                <div>
+                  <label className="label" htmlFor="fb">Fallback update text (only used if your update list is empty)</label>
+                  <textarea id="fb" rows={2} className="input" value={tk.fallback} onChange={(e) => setTk({ ...tk, fallback: e.target.value })}
+                    placeholder="Used only if you did not write today's update. Empty = the session is NOT ended without an update." />
+                </div>
+              </div>
+              <div className="mt-4 flex flex-wrap items-center gap-3">
+                <Button loading={busy === "tracker"} onClick={() => save("tracker", {
+                  tracker_start_window: tk.start, tracker_end_window: tk.end,
+                  tracker_min_work_minutes: Math.round(parseFloat(tk.minH || "0") * 60), tracker_work_days: tk.days,
+                  tracker_skip_dates: tk.skip.split(",").map((x) => x.trim()).filter(Boolean), fallback_update_text: tk.fallback,
+                })}>Save tracker settings</Button>
+                <span className="text-xs text-slate-500">Project and work type used when starting: see <button type="button" className="underline" onClick={() => selectTab("shifttrack")}>ShiftTrack → Default form values</button>.</span>
+              </div>
+              <div className="mt-4">
+                <Alert kind={s.auto_submit_effective ? "info" : "warning"}>
+                  Automatic End Session is <b>{s.auto_submit_effective ? "ON" : "OFF"}</b>.{" "}
+                  {s.auto_submit_env
+                    ? (s.shifttrack_mode === "api" ? s.api_verified : s.field_mapping_verified) ? "At the end time the update is submitted and the session ended without asking." : s.shifttrack_mode === "api" ? "AUTO_SUBMIT=true, but it stays off until a successful API connection test." : "AUTO_SUBMIT=true, but it stays off until the mapping is verified."
+                    : "Set AUTO_SUBMIT=true in .env. Until then the end time only prepares a preview and waits for your approval (the tracker keeps running)."}
+                </Alert>
+              </div>
+            </Card>
+            </>
+          )}
+          {tab === "updates" && (
+            <>
+            <Card title="My update list"
+              actions={<Button loading={busy === "pool"} disabled={pool === s.update_pool.join("\n")}
+                onClick={() => save("pool", { update_pool: poolItems(pool) }, "Update list saved")}>Save list</Button>}>
+              <p className="mb-3 text-sm text-slate-600">
+                One update per line ({poolLines(pool)} saved/entered). On every working day without an update you wrote yourself, one of these is picked
+                <b> at random</b> (never one used in the last 10 days) and submitted when the session ends. Each must be at least 50 characters.
+              </p>
+              <textarea className="input h-72 text-sm" spellCheck value={pool} onChange={(e) => setPool(e.target.value)}
+                placeholder="Attended the daily stand-up meeting and shared my progress with the team..." />
+              {poolShort(pool) > 0 && <p className="mt-1 text-xs text-amber-700">{poolShort(pool)} line(s) shorter than 50 characters.</p>}
+            </Card>
+
+            <Card title="AI rewriting">
+              <p className="mb-3 text-sm text-slate-600">
+                Provider from .env: <b>{s.ai_enabled_env ? `${s.ai_provider} / ${s.ai_model}` : "disabled (AI_ENABLED=false)"}</b>
+              </p>
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" disabled={!s.ai_enabled_env} checked={s.ai_consent}
+                  onChange={(e) => (e.target.checked ? setConfirm("consent") : save("ai", { ai_consent: false }))} />
+                <span>I authorise sending my daily notes to the configured AI provider. Without this, only the local deterministic formatter is used.</span>
+              </label>
+            </Card>
+            </>
+          )}
+          {tab === "shifttrack" && (
+            <>
+            <Card title="ShiftTrack connection mode">
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {([
+                  ["api", "Direct API (recommended)", "Sends the same requests the ShiftTrack web app sends. Fast, no browser. Preview shows the exact request; no screenshots."],
+                  ["browser", "Browser (Playwright)", "Opens ShiftTrack in a headless browser and clicks through the UI using the field mapping below. Slower, with screenshots. Use as a fallback."],
+                ] as const).map(([mode, title, text]) => {
+                  const on = s.shifttrack_mode === mode;
+                  return (
+                    <button key={mode} type="button" disabled={busy === "mode" || on}
+                      onClick={() => save("mode", { shifttrack_mode: mode }, `Switched to ${mode === "api" ? "direct API" : "browser"} mode`)}
+                      className={`rounded-lg border p-3 text-left text-sm ${on ? "border-brand-600 bg-brand-50 ring-1 ring-brand-600" : "border-slate-200 hover:border-slate-400"}`}>
+                      <div className="flex items-center gap-2 font-medium">
+                        <input type="radio" readOnly checked={on} /> {title}
+                      </div>
+                      <p className="mt-1 text-xs text-slate-600">{text}</p>
+                    </button>
+                  );
+                })}
+              </div>
+              <div className="mt-3">
+                {s.shifttrack_mode === "api" ? (
+                  <Alert kind={s.api_verified ? "success" : "warning"}>
+                    {s.api_verified
+                      ? "API connection verified for this account. Submissions and automatic End Session are allowed."
+                      : "Not verified yet: run Test connection / login on the dashboard once. Submissions stay blocked until then."}
+                  </Alert>
+                ) : (
+                  <Alert kind={s.field_mapping_verified ? "success" : "warning"}>
+                    {s.field_mapping_verified ? "Browser mode with a verified field mapping." : "Browser mode needs a verified field mapping (see Field mapping below) before submissions."}
+                  </Alert>
+                )}
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                Applies from the next job (a job that is already running finishes in its current mode). Default from .env: SHIFTTRACK_MODE={s.shifttrack_mode_env}.
+              </p>
+            </Card>
+
+            <Card title="Default ShiftTrack form values">
+              <p className="mb-3 text-xs text-slate-500"><code>project</code>: part of the project name in the tracker&apos;s project list (e.g. Manoj). <code>billing_type</code>: Billable or Non-Billable. <code>non_billable_reason</code>: only needed if ShiftTrack asks for it. <code>hours</code>: Billable Hours (billable sessions only).</p>
+              <div className="space-y-2">
+                {defaults.map(([k, v], i) => (
+                  <div key={i} className="flex gap-2">
+                    <input className="input w-40 font-mono" value={k} onChange={(e) => setDefaults(defaults.map((d, j) => (j === i ? [e.target.value, d[1]] : d)))} />
+                    <input className="input" value={v} onChange={(e) => setDefaults(defaults.map((d, j) => (j === i ? [d[0], e.target.value] : d)))} />
+                    <Button variant="ghost" onClick={() => setDefaults(defaults.filter((_, j) => j !== i))} aria-label="Remove">✕</Button>
+                  </div>
+                ))}
+              </div>
+              <div className="mt-3 flex gap-2">
+                <Button variant="secondary" onClick={() => setDefaults([...defaults, ["", ""]])}>Add value</Button>
+                <Button loading={busy === "defaults"} onClick={() => save("defaults", { default_form_values: Object.fromEntries(defaults.filter(([k]) => k.trim())) })}>Save values</Button>
+              </div>
+            </Card>
+
+            <Card title="Environment (read-only)">
+              <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                <dt className="text-slate-500">ShiftTrack URL</dt><dd className="truncate">{s.shifttrack_url}</dd>
+                <dt className="text-slate-500">ShiftTrack account</dt><dd>{s.shifttrack_configured ? s.shifttrack_username_hint : <span className="text-red-700">not configured</span>}</dd>
+                <dt className="text-slate-500">Environment</dt><dd>{s.app_env}</dd>
+                <dt className="text-slate-500">Mode</dt><dd>{s.shifttrack_mode === "api" ? `Direct API${s.api_verified ? " (verified)" : " (not verified yet)"}` : "Browser (Playwright)"}</dd>
+                <dt className="text-slate-500">Browser</dt><dd>{s.browser_headless ? "headless" : "headed"}, {s.browser_timeout} ms timeout</dd>
+              </dl>
+              <div className="mt-4 flex flex-wrap gap-2">
+                <Button variant="secondary" loading={busy === "clear"} onClick={async () => {
+                  setBusy("clear");
+                  try { await api.clearSession(); toast.success("Stored ShiftTrack browser session cleared"); } catch (e) { toast.error(e); } finally { setBusy(null); }
+                }}>Clear stored ShiftTrack session</Button>
+              </div>
+            </Card>
+            </>
+          )}
+          {tab === "mapping" && (
+            <>
+            <Card title="Field mapping"
+              actions={<>
+                <Button variant="ghost" onClick={() => setConfirm("reset")}>Reset to defaults</Button>
+                <Button variant="secondary" loading={busy === "mapping"} disabled={!!mappingError || !mappingDirty} onClick={() => save("mapping", { field_mapping: JSON.parse(mappingText) }, "Mapping saved (verification reset)")}>Save mapping</Button>
+              </>}>
+              <div className="mb-3">
+                <Alert kind={s.field_mapping_verified ? "success" : "warning"}>
+                  {s.field_mapping_verified ? (
+                    <span>Mapping verified. <button className="underline" onClick={() => save("verify", { field_mapping_verified: false }, "Verification revoked")}>Revoke</button></span>
+                  ) : (
+                    <span>
+                      Not verified. Login selectors were checked against the live site; the work-update form was derived from ShiftTrack&apos;s code and must be confirmed
+                      with <b>Inspect form</b> and a <b>Fill form</b> preview before any submission.{" "}
+                      <button className="font-medium underline" onClick={() => setConfirm("verify")}>Mark as verified</button>
+                    </span>
+                  )}
+                </Alert>
+              </div>
+              <textarea className="input h-[480px] font-mono text-xs" spellCheck={false} value={mappingText} onChange={(e) => setMappingText(e.target.value)} />
+              {mappingError && <p className="mt-1 text-xs text-red-700">Invalid JSON: {mappingError}</p>}
+              <details className="mt-3 text-xs text-slate-600">
+                <summary className="cursor-pointer font-medium">Mapping reference</summary>
+                <ul className="mt-2 list-inside list-disc space-y-1">
+                  <li><code>navigation</code>: steps <code>goto</code> (path), <code>click</code>/<code>wait_for</code> (locator), <code>wait_ms</code>.</li>
+                  <li>Locator = <code>{"{ candidates: [ {css|role+name|label|placeholder|text|title, exact?, nth?} ] }"}</code>, first visible wins.</li>
+                  <li>Field <code>type</code>: text, textarea, select, mui_select, autocomplete, radio, checkbox, date (<code>date_mode</code> fill/verify/skip).</li>
+                  <li>Field <code>source</code>: content (final text), date (<code>format</code>), form_value (<code>value_key</code>), literal (<code>value</code>). Optional <code>when: {"{field, equals}"}</code>.</li>
+                  <li><code>success</code>: <code>response_url_contains</code> + methods and/or <code>text_any</code>. Without evidence the result is “uncertain”.</li>
+                </ul>
+              </details>
+            </Card>
+            </>
+          )}
+          {tab === "account" && (
+            <>
+            <Card title="Dashboard password">
+              <div className="space-y-3">
+                <input type="password" className="input" placeholder="Current password" autoComplete="current-password" value={pw.current} onChange={(e) => setPw({ ...pw, current: e.target.value })} />
+                <input type="password" className="input" placeholder="New password (min 12 characters)" autoComplete="new-password" value={pw.next} onChange={(e) => setPw({ ...pw, next: e.target.value })} />
+                <Button disabled={!pw.current || pw.next.length < 12} loading={busy === "pw"} onClick={async () => {
+                  setBusy("pw");
+                  try { await api.changePassword(pw.current, pw.next); setPw({ current: "", next: "" }); toast.success("Password changed"); } catch (e) { toast.error(e); } finally { setBusy(null); }
+                }}>Change password</Button>
+              </div>
+            </Card>
+            </>
+          )}
+        </div>
       </div>
 
       <ConfirmDialog open={confirm === "reset"} title="Reset field mapping?" message="Replaces the mapping with the built-in defaults and marks it unverified."

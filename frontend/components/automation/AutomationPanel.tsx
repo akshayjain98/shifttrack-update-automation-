@@ -44,7 +44,7 @@ export function AutomationPanel({ status, onChanged }: { status: AutomationStatu
         <div className="mb-4">
           <Alert kind="info">
             The work-update form mapping is <b>not verified</b>. Run <b>Inspect form</b>, adjust the mapping in{" "}
-            <Link href="/settings" className="underline">Settings</Link> if needed, preview with <b>Fill form</b> on an update, then mark it verified.
+            <Link href="/settings#mapping" className="underline">Settings</Link> if needed, preview with <b>Fill form</b> on an update, then mark it verified.
             Submissions are disabled until then.
           </Alert>
         </div>
