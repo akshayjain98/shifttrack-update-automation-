@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
 
 type Kind = "success" | "error" | "info";
 interface ToastItem { id: number; kind: Kind; message: string }
@@ -33,11 +33,12 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 }
 
+/** Stable across renders (memoised on the provider's stable push), so it is safe in hook dependency lists. */
 export function useToast() {
   const push = useContext(ToastContext);
-  return {
+  return useMemo(() => ({
     success: (m: string) => push("success", m),
     error: (e: unknown) => push("error", e instanceof Error ? e.message : String(e)),
     info: (m: string) => push("info", m),
-  };
+  }), [push]);
 }
