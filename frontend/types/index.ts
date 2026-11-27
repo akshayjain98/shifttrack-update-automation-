@@ -114,6 +114,9 @@ export interface TrackerPlan {
 }
 
 export interface AppSettings {
+  account_id: string | null;
+  account_label: string | null;
+  multi_account: boolean; // API mode: several ShiftTrack accounts can be automated
   automation_enabled: boolean;
   tracker_start_window: string;
   tracker_end_window: string;
@@ -149,4 +152,17 @@ export interface GenerateResponse {
   warnings: string[];
   ai_used: boolean;
   update: DailyUpdate | null;
+}
+
+export interface ShiftTrackAccount {
+  id: string;
+  label: string;
+  username_hint: string;
+  is_active: boolean;
+  is_default: boolean;
+  automation_enabled: boolean;
+  api_verified: boolean;
+  busy: boolean;
+  today: { date: string | null; start_at: string | null; end_at: string | null; start_status: string | null; end_status: string | null };
+  created_at: string;
 }

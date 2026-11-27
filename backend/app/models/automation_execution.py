@@ -35,6 +35,9 @@ class AutomationExecution(Base):
     __tablename__ = "automation_executions"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("shifttrack_accounts.id", ondelete="CASCADE")
+    )
     daily_update_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("daily_updates.id", ondelete="SET NULL")
     )
@@ -61,4 +64,5 @@ class AutomationExecution(Base):
         Index("ix_automation_executions_update", "daily_update_id"),
         Index("ix_automation_executions_started_at", "started_at"),
         Index("ix_automation_executions_status", "execution_status"),
+        Index("ix_automation_executions_account_status", "account_id", "execution_status"),
     )

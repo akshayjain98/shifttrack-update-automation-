@@ -21,11 +21,12 @@ NOTE_FIELDS = ("yesterday_work", "today_plan", "blockers")
 
 
 class UpdateService:
-    def __init__(self, db: Session, cfg: Settings | None = None):
+    def __init__(self, db: Session, cfg: Settings | None = None, *, account_id: uuid.UUID | None = None):
         self.db = db
         self.cfg = cfg or get_settings()
-        self.repo = UpdateRepository(db)
-        self.settings = SettingsService(db, self.cfg)
+        self.settings = SettingsService(db, self.cfg, account_id=account_id)
+        self.account_id = self.settings.account_id  # resolved (default account when None)
+        self.repo = UpdateRepository(db, self.account_id)
 
     def generator(self) -> UpdateGenerator:
         return UpdateGenerator(self.cfg, ai_active=self.settings.ai_active())
@@ -140,7 +141,7 @@ class UpdateService:
         recent = set(
             self.db.execute(
                 select(DailyUpdate.final_content)
-                .where(DailyUpdate.update_date != day, DailyUpdate.final_content.is_not(None))
+                .where(DailyUpdate.update_date != day, DailyUpdate.final_content.is_not(None), self.repo.scope)
                 .order_by(DailyUpdate.update_date.desc())
                 .limit(min(self.NO_REPEAT_DAYS, max(0, len(pool) - 1)))
             ).scalars()

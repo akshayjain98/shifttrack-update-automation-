@@ -6,6 +6,10 @@ from pydantic import BaseModel, Field
 
 
 class SettingsOut(BaseModel):
+    # the ShiftTrack account these settings belong to (per-account keys); None before one exists
+    account_id: str | None = None
+    account_label: str | None = None
+    multi_account: bool = False   # True in API mode: several accounts can be automated
     # editable
     automation_enabled: bool
     tracker_start_window: str

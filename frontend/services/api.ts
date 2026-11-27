@@ -5,9 +5,31 @@ import type {
   Execution,
   GenerateResponse,
   JobStarted,
+  ShiftTrackAccount,
 } from "@/types";
 
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL || "/api/v1").replace(/\/$/, "");
+
+// The ShiftTrack account the dashboard is looking at (API mode). Kept per browser; when unset or
+// unknown the backend uses the default account.
+const ACCOUNT_KEY = "st_account";
+
+export function selectedAccount(): string | null {
+  try {
+    return typeof window === "undefined" ? null : window.localStorage.getItem(ACCOUNT_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function selectAccount(id: string | null) {
+  try {
+    if (id) window.localStorage.setItem(ACCOUNT_KEY, id);
+    else window.localStorage.removeItem(ACCOUNT_KEY);
+  } catch {
+    /* storage unavailable: the default account is used */
+  }
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -23,6 +45,7 @@ function detailToMessage(detail: unknown): string {
 }
 
 export async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const account = selectedAccount();
   const res = await fetch(`${API_URL}${path}`, {
     ...init,
     credentials: "include",
@@ -30,12 +53,24 @@ export async function request<T>(path: string, init: RequestInit = {}): Promise<
       "Content-Type": "application/json",
       // CSRF guard: the backend rejects cookie-authenticated writes without this header.
       "X-Requested-With": "XMLHttpRequest",
+      ...(account ? { "X-Account-Id": account } : {}),
       ...(init.headers || {}),
     },
     cache: "no-store",
   });
   if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/auth/")) {
     window.location.href = "/login";
+  }
+  if (res.status === 404 && account && typeof window !== "undefined") {
+    // The selected account was deleted: fall back to the default account.
+    try {
+      if ((await res.clone().json()).detail === "ShiftTrack account not found") {
+        selectAccount(null);
+        window.location.reload();
+      }
+    } catch {
+      /* not JSON */
+    }
   }
   if (!res.ok) {
     let message = res.statusText;
@@ -92,9 +127,21 @@ export const api = {
 
   // history
   history: (params = "") => request<{ items: Execution[]; total: number }>(`/history${params}`),
-  execution: (id: string) => request<Execution>(`/history/${id}`),
+  execution: (id: string, account?: string) =>
+    request<Execution>(`/history/${id}`, account ? { headers: { "X-Account-Id": account } } : {}),
   screenshotUrl: (executionId: string, name?: string) =>
     `${API_URL}/history/${executionId}/screenshot${name ? `?name=${encodeURIComponent(name)}` : ""}`,
+
+  // ShiftTrack accounts
+  accounts: () => request<ShiftTrackAccount[]>("/accounts"),
+  createAccount: (body: { label: string; username: string; password: string; is_active?: boolean }) =>
+    request<ShiftTrackAccount>("/accounts", { method: "POST", body: json(body) }),
+  updateAccount: (id: string, body: { label?: string; username?: string; password?: string; is_active?: boolean }) =>
+    request<ShiftTrackAccount>(`/accounts/${id}`, { method: "PUT", body: json(body) }),
+  makeDefaultAccount: (id: string) => request<ShiftTrackAccount>(`/accounts/${id}/default`, { method: "POST" }),
+  deleteAccount: (id: string) => request<void>(`/accounts/${id}`, { method: "DELETE" }),
+  // Test the login of a specific account (not necessarily the selected one)
+  testAccount: (id: string) => request<JobStarted>("/automation/login", { method: "POST", headers: { "X-Account-Id": id } }),
 
   // settings
   settings: () => request<AppSettings>("/settings"),

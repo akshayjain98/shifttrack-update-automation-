@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from pathlib import Path
 
@@ -83,12 +84,15 @@ def _clean(_database) -> None:  # noqa: ANN001
     from app.core.database import get_engine
 
     with get_engine().begin() as conn:
-        conn.execute(text("TRUNCATE automation_executions, daily_updates, application_settings, users RESTART IDENTITY CASCADE"))
+        conn.execute(text("TRUNCATE automation_executions, daily_updates, application_settings, users, "
+                          "shifttrack_accounts RESTART IDENTITY CASCADE"))
     MOCK_STATE.reset()
     from app.core.config import get_settings
+    from app.main import seed_default_account
 
     for p in get_settings().browser_dir.glob("*"):
-        p.unlink()
+        shutil.rmtree(p) if p.is_dir() else p.unlink()
+    seed_default_account()  # the mock ShiftTrack user from .env becomes the default account
 
 
 @pytest.fixture

@@ -26,6 +26,7 @@ from app.automation.errors import (
     FormValidationError,
     ManualInterventionRequired,
 )
+from app.automation.credentials import AccountCredentials
 from app.automation.session_manager import SessionManager
 from app.automation.submission import SubmissionResult
 from app.automation.tracker import TrackerState, TrackerStateUnavailable, parse_state
@@ -65,10 +66,19 @@ def _project_name(p: dict) -> str:
     return str(p.get("title") or p.get("name") or p.get("projectName") or p.get("_id") or "")
 
 
+def api_token_store(cfg: Settings, creds: AccountCredentials | None) -> SessionManager:
+    """Each account keeps its own encrypted bearer token: <data>/browser/accounts/<id>/api_token.enc."""
+    if creds is None:
+        return SessionManager(cfg.browser_dir, "", name="api_token")
+    return SessionManager(cfg.browser_dir / "accounts" / str(creds.id), creds.username, name="api_token")
+
+
 class ShiftTrackApiClient:
-    def __init__(self, cfg: Settings, step: StepLogger, *, transport: httpx.BaseTransport | None = None):
+    def __init__(self, cfg: Settings, step: StepLogger, creds: AccountCredentials | None, *,
+                 transport: httpx.BaseTransport | None = None):
         self.cfg = cfg
         self.step = step
+        self.creds = creds
         origin = "{0.scheme}://{0.netloc}".format(urlparse(cfg.shifttrack_url))
         self.http = httpx.Client(
             base_url=cfg.shifttrack_url,
@@ -79,7 +89,7 @@ class ShiftTrackApiClient:
             follow_redirects=False,
             transport=transport,
         )
-        self.store = SessionManager(cfg.browser_dir, cfg.shifttrack_username, name="api_token")
+        self.store = api_token_store(cfg, creds)
         self.token: str | None = None
         self.employee_id: str | None = None
         self.last_status: dict = {}
@@ -123,8 +133,8 @@ class ShiftTrackApiClient:
 
     # ------------------------------------------------------------------ auth
     def login(self) -> dict:
-        if not self.cfg.shifttrack_configured:
-            raise ConfigurationError("SHIFTTRACK_USERNAME and SHIFTTRACK_PASSWORD must be set in .env")
+        if self.creds is None or not self.creds.configured:
+            raise ConfigurationError("No ShiftTrack account is configured. Add one in Settings → Accounts.")
         saved = self.store.load() or {}
         if saved.get("token"):
             self.token, self.employee_id = saved["token"], saved.get("employee_id")
@@ -142,8 +152,8 @@ class ShiftTrackApiClient:
         self.step("Signing in to ShiftTrack (API)")
         self.token = None
         r = self._send("POST", LOGIN_PATH, json={
-            "email": self.cfg.shifttrack_username,
-            "password": self.cfg.shifttrack_password.get_secret_value(),
+            "email": self.creds.username if self.creds else "",
+            "password": self.creds.password if self.creds else "",
             "rememberMe": True,
         })
         body = _json(r)

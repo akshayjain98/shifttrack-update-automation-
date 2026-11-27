@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect, useState, type ReactNode } from "react";
 
 import { Spinner } from "@/components/common/ui";
+import { AccountSwitcher } from "@/components/layout/AccountSwitcher";
 import { api } from "@/services/api";
 
 const NAV = [
@@ -70,6 +71,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             })}
           </nav>
           <div className="hidden items-center gap-3 md:flex">
+            <AccountSwitcher />
             <span className="text-sm text-slate-500">{user}</span>
             <button onClick={logout} className="rounded-lg px-3 py-1.5 text-sm text-slate-600 hover:bg-slate-100">Log out</button>
           </div>
@@ -79,6 +81,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
         {menuOpen && (
           <nav className="border-t border-slate-200 px-4 py-2 md:hidden">
+            <AccountSwitcher className="px-3 py-2" />
             {NAV.map((n) => (
               <Link key={n.href} href={n.href} className="block rounded-lg px-3 py-2 text-sm text-slate-700 hover:bg-slate-100">{n.label}</Link>
             ))}

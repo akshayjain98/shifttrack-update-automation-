@@ -155,6 +155,12 @@ class MockState:
         self.mode = "none"
         self.lock = threading.Lock()
         self.tracker: dict = {}
+        # Multi-account tests: more API users, a per-login delay and the peak of overlapping logins.
+        self.extra_users: dict[str, str] = {}
+        self.api_login_users: list[str] = []
+        self.login_delay = 0.0
+        self._in_login = 0
+        self.max_parallel_logins = 0
         self.reset_tracker()
 
     def reset_tracker(self, running_minutes: int | None = None, billing_type: str = "Non-Billable") -> None:
@@ -176,7 +182,16 @@ class MockState:
             self.end_queries.clear()
             self.api_logins = 0
             self.mode = "none"
+            self.extra_users.clear()
+            self.api_login_users.clear()
+            self.login_delay = 0.0
+            self._in_login = self.max_parallel_logins = 0
             self.reset_tracker()
+
+    def api_user_ok(self, email: str | None, password: str | None) -> bool:
+        if email == self.user:
+            return password == self.password
+        return email in self.extra_users and self.extra_users[email] == password
 
 
 def make_handler(state: MockState):  # noqa: ANN201
@@ -270,12 +285,21 @@ def make_handler(state: MockState):  # noqa: ANN201
                     return self._json(200, {"ok": True}, {"Set-Cookie": f"mock_session={token}; Path=/; HttpOnly; SameSite=Lax"})
                 return self._json(401, {"message": "Invalid email or password"})
             if path == "/v2/auth/login":   # API login (bearer token)
-                if body.get("email") == state.user and body.get("password") == state.password:
+                if state.login_delay:
+                    with state.lock:
+                        state._in_login += 1
+                        state.max_parallel_logins = max(state.max_parallel_logins, state._in_login)
+                    time.sleep(state.login_delay)
+                    with state.lock:
+                        state._in_login -= 1
+                if state.api_user_ok(body.get("email"), body.get("password")):
                     if state.mode == "otp":
                         return self._json(200, {"success": True, "otpRequired": True})
                     token = secrets.token_hex(16)
-                    state.sessions.add(token)
-                    state.api_logins += 1
+                    with state.lock:
+                        state.sessions.add(token)
+                        state.api_logins += 1
+                        state.api_login_users.append(body.get("email"))
                     return self._json(200, {"success": True, "token": token,
                                             "userData": {"employeeId": EMPLOYEE_ID, "name": "Mock Employee"}})
                 return self._json(401, {"success": False, "message": "Invalid Username or Password"})

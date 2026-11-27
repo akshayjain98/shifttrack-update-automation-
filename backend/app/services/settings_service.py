@@ -1,6 +1,7 @@
 """Typed access to runtime-editable settings (stored in application_settings, never secrets)."""
 from __future__ import annotations
 
+import uuid
 from datetime import date
 from typing import Any
 
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from app.automation.mapping import DEFAULT_FIELD_MAPPING, DEFAULT_FORM_VALUES, FieldMapping, parse_mapping
 from app.core.config import Settings, get_settings
 from app.core.security import fingerprint
+from app.repositories.account_repository import AccountRepository
 from app.repositories.settings_repository import SettingsRepository
 from app.utils.validators import validate_window
 
@@ -33,6 +35,26 @@ K_TRACKER_STATE = "tracker_state"
 K_SHIFTTRACK_MODE = "shifttrack_mode"          # "api" | "browser"; overrides SHIFTTRACK_MODE from .env
 K_API_VERIFIED = "api_verified"  # account fingerprint of the last successful API-mode tracker read
 
+# Settings that belong to one ShiftTrack account; everything else is global (mode, AI consent,
+# browser field mapping). Keep in sync with migrations/versions/0002_accounts.py.
+ACCOUNT_KEYS = {
+    K_AUTOMATION_ENABLED,
+    K_DEFAULT_FORM_VALUES,
+    K_START_WINDOW,
+    K_END_WINDOW,
+    K_MIN_MINUTES,
+    K_WORK_DAYS,
+    K_SKIP_DATES,
+    K_FALLBACK_TEXT,
+    K_SATURDAY_WEEKS,
+    K_DAY_OVERRIDES,
+    K_UPDATE_POOL,
+    K_SCHEDULER_STATE,
+    K_TRACKER_PLAN,
+    K_TRACKER_STATE,
+    K_API_VERIFIED,
+}
+
 EDITABLE_KEYS = {
     K_AUTOMATION_ENABLED,
     K_AI_CONSENT,
@@ -55,11 +77,35 @@ DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5]  # ISO weekdays, Monday = 1
 DEFAULT_SATURDAY_WEEKS = [2, 4]     # 2nd and 4th Saturday of the month are working days
 
 
+class _ScopedRepo:
+    """Routes each key to the account scope (ACCOUNT_KEYS) or the global scope."""
+
+    def __init__(self, repo: SettingsRepository, account_id: uuid.UUID | None):
+        self._repo, self.account_id = repo, account_id
+
+    def _scope(self, key: str) -> uuid.UUID | None:
+        return self.account_id if key in ACCOUNT_KEYS else None
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self._repo.get(key, default, account_id=self._scope(key))
+
+    def set(self, key: str, value: Any) -> None:
+        self._repo.set(key, value, account_id=self._scope(key))
+
+
 class SettingsService:
-    def __init__(self, db: Session, settings: Settings | None = None):
+    """Settings for one ShiftTrack account (default account when account_id is None) + global ones."""
+
+    def __init__(self, db: Session, settings: Settings | None = None, *, account_id: uuid.UUID | None = None):
         self.db = db
-        self.repo = SettingsRepository(db)
         self.cfg = settings or get_settings()
+        self.accounts = AccountRepository(db)
+        self.account_id = account_id or self.accounts.default_id()
+        self.repo = _ScopedRepo(SettingsRepository(db), self.account_id)
+
+    def _account_username(self) -> str:
+        acc = self.accounts.get(self.account_id) if self.account_id else None
+        return acc.username if acc else ""
 
     # ------------------------------------------------------------------ getters
     def automation_enabled(self) -> bool:
@@ -90,8 +136,8 @@ class SettingsService:
         return {**DEFAULT_FORM_VALUES, **(self.repo.get(K_DEFAULT_FORM_VALUES) or {})}
 
     def api_verified(self) -> bool:
-        """API mode is verified once login + tracker status worked for the configured account."""
-        user = self.cfg.shifttrack_username
+        """API mode is verified once login + tracker status worked for this account."""
+        user = self._account_username()
         return bool(user) and self.repo.get(K_API_VERIFIED) == fingerprint(user)
 
     def shifttrack_mode(self) -> str:
@@ -245,5 +291,9 @@ class SettingsService:
         self.repo.set(K_TRACKER_STATE, state)
 
     def set_api_verified(self) -> None:
-        if self.cfg.shifttrack_username and not self.api_verified():
-            self.repo.set(K_API_VERIFIED, fingerprint(self.cfg.shifttrack_username))
+        user = self._account_username()
+        if user and not self.api_verified():
+            self.repo.set(K_API_VERIFIED, fingerprint(user))
+
+    def clear_api_verified(self) -> None:
+        self.repo.set(K_API_VERIFIED, None)

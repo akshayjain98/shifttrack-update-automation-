@@ -3,15 +3,29 @@ from __future__ import annotations
 
 import logging
 import sys
+import threading
+
+# Secrets learnt at runtime (e.g. ShiftTrack passwords decrypted from the database).
+_RUNTIME_SECRETS: set[str] = set()
+_LOCK = threading.Lock()
+
+
+def register_secret(value: str) -> None:
+    """Redact this value from every log record from now on."""
+    if value and len(value) >= 4:
+        with _LOCK:
+            _RUNTIME_SECRETS.add(value)
 
 
 class RedactingFilter(logging.Filter):
     def __init__(self, secrets: list[str]):
         super().__init__()
-        self._secrets = sorted({s for s in secrets if s}, key=len, reverse=True)
+        self._static = {s for s in secrets if s}
 
     def _redact(self, text: str) -> str:
-        for s in self._secrets:
+        with _LOCK:
+            secrets = sorted(self._static | _RUNTIME_SECRETS, key=len, reverse=True)
+        for s in secrets:
             text = text.replace(s, "***")
         return text
 

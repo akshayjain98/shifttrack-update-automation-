@@ -8,6 +8,7 @@ import pytest
 
 from app.core.config import get_settings
 from app.models import AutomationExecution, DailyUpdate, ExecutionStatus, ExecutionType, UpdateStatus
+from app.repositories.account_repository import AccountRepository
 from app.services.automation_service import AutomationService
 from app.services.automation_service_errors import ConflictError
 from app.services.settings_service import SettingsService
@@ -60,7 +61,8 @@ def test_login_reuses_encrypted_token_and_marks_api_verified(db, svc, api_cfg, m
     assert ex.execution_status == ExecutionStatus.success, ex.error_message
     assert ex.details["login_ok"] is True and ex.details["mode"] == "api" and not ex.screenshot_path
     assert SettingsService(db, api_cfg).api_verified() is True
-    raw = (api_cfg.browser_dir / "api_token.enc").read_bytes()
+    acc_id = AccountRepository(db).default_id()
+    raw = (api_cfg.browser_dir / "accounts" / str(acc_id) / "api_token.enc").read_bytes()
     assert next(iter(mock_state.sessions)).encode() not in raw  # encrypted at rest
 
     ex2 = run(db, svc, ExecutionType.login)
@@ -76,7 +78,10 @@ def test_expired_token_signs_in_again(db, svc, mock_state):
 
 
 def test_wrong_password_is_auth_failure(db, api_cfg):
-    cfg = api_cfg.model_copy(update={"shifttrack_password": type(api_cfg.shifttrack_password)("wrong")})
+    repo = AccountRepository(db)
+    repo.set_password(repo.default(), "wrong")
+    db.commit()
+    cfg = api_cfg
     ex = run(db, AutomationService(cfg), ExecutionType.login)
     assert ex.execution_status == ExecutionStatus.failed and ex.details["login_ok"] is False
     assert "Invalid Username or Password" in ex.error_message

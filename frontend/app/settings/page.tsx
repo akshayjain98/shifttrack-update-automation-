@@ -4,13 +4,15 @@ import { useEffect, useState } from "react";
 
 import { useToast } from "@/components/common/Toast";
 import { Alert, Button, Card, ConfirmDialog, PageHeader } from "@/components/common/ui";
+import { AccountsManager } from "@/components/settings/AccountsManager";
 import { api } from "@/services/api";
 import type { AppSettings } from "@/types";
 
 const TABS = [
   { id: "tracker", label: "Tracker automation", hint: "Windows, work days, minimum hours" },
   { id: "updates", label: "Updates", hint: "Your update list and AI" },
-  { id: "shifttrack", label: "ShiftTrack", hint: "Mode, project defaults, account" },
+  { id: "accounts", label: "ShiftTrack accounts", hint: "Logins the automation runs for" },
+  { id: "shifttrack", label: "ShiftTrack", hint: "Mode, project defaults, session" },
   { id: "mapping", label: "Field mapping", hint: "Browser mode selectors" },
   { id: "account", label: "Dashboard password", hint: "Sign-in for this dashboard" },
 ] as const;
@@ -18,6 +20,7 @@ type TabId = (typeof TABS)[number]["id"];
 const isTab = (x: string): x is TabId => TABS.some((t) => t.id === x);
 
 function tabBadge(id: TabId, s: AppSettings): { kind: "ok" | "warn" | "muted"; text: string } | null {
+  if (id === "accounts") return s.multi_account ? { kind: "ok", text: "Multi" } : { kind: "muted", text: "Default only" };
   if (id === "tracker") return s.automation_enabled ? { kind: "ok", text: "On" } : { kind: "muted", text: "Off" };
   if (id === "shifttrack") {
     const ok = s.shifttrack_mode === "api" ? s.api_verified : s.field_mapping_verified;
@@ -90,7 +93,9 @@ export default function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" subtitle="Secrets and credentials live only in .env and are never shown here" />
+      <PageHeader title="Settings" subtitle={s.multi_account && s.account_label
+        ? <>Tracker, updates and form values below are for <b>{s.account_label}</b>; mode, AI and field mapping apply to every account</>
+        : "Passwords are stored encrypted and never shown here"} />
       <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
         <nav aria-label="Settings sections" className="-mx-1 flex gap-1 overflow-x-auto pb-1 lg:sticky lg:top-4 lg:mx-0 lg:w-56 lg:shrink-0 lg:flex-col lg:overflow-visible lg:pb-0">
           {TABS.map((t) => {
@@ -200,6 +205,7 @@ export default function SettingsPage() {
             </Card>
             </>
           )}
+          {tab === "accounts" && <AccountsManager settings={s} />}
           {tab === "shifttrack" && (
             <>
             <Card title="ShiftTrack connection mode">
@@ -259,7 +265,7 @@ export default function SettingsPage() {
             <Card title="Environment (read-only)">
               <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
                 <dt className="text-slate-500">ShiftTrack URL</dt><dd className="truncate">{s.shifttrack_url}</dd>
-                <dt className="text-slate-500">ShiftTrack account</dt><dd>{s.shifttrack_configured ? s.shifttrack_username_hint : <span className="text-red-700">not configured</span>}</dd>
+                <dt className="text-slate-500">ShiftTrack account</dt><dd>{s.shifttrack_configured ? `${s.account_label} (${s.shifttrack_username_hint})` : <span className="text-red-700">not configured (add one under ShiftTrack accounts)</span>}</dd>
                 <dt className="text-slate-500">Environment</dt><dd>{s.app_env}</dd>
                 <dt className="text-slate-500">Mode</dt><dd>{s.shifttrack_mode === "api" ? `Direct API${s.api_verified ? " (verified)" : " (not verified yet)"}` : "Browser (Playwright)"}</dd>
                 <dt className="text-slate-500">Browser</dt><dd>{s.browser_headless ? "headless" : "headed"}, {s.browser_timeout} ms timeout</dd>

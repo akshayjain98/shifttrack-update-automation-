@@ -7,15 +7,16 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.models import AutomationExecution, ExecutionStatus, ExecutionType
+from app.repositories.account_repository import resolve_account_id
 from app.repositories.execution_repository import ExecutionRepository
 from app.schemas.automation import ExecutionDetail
 from app.utils.helpers import truncate
 
 
 class HistoryService:
-    def __init__(self, db: Session):
+    def __init__(self, db: Session, account_id: uuid.UUID | None = None):
         self.db = db
-        self.repo = ExecutionRepository(db)
+        self.repo = ExecutionRepository(db, resolve_account_id(db, account_id))
 
     @staticmethod
     def to_detail(ex: AutomationExecution, *, include_details: bool = True) -> ExecutionDetail:

@@ -91,3 +91,40 @@ def browser_lock_held() -> bool:
                 {"k": BROWSER_LOCK_KEY},
             ).scalar()
         )
+
+
+# Two-key advisory locks: (ACCOUNT_LOCK_CLASS, hashtext(account id)) - one job per ShiftTrack account,
+# different accounts run in parallel (API mode). Browser mode keeps the single global lock above.
+ACCOUNT_LOCK_CLASS = 0x53544143  # "STAC"
+
+
+@contextlib.contextmanager
+def account_lock(account_id: object) -> Iterator[None]:
+    conn = get_engine().connect()
+    try:
+        got = conn.execute(
+            text("SELECT pg_try_advisory_lock(:c, hashtext(:a))"), {"c": ACCOUNT_LOCK_CLASS, "a": str(account_id)}
+        ).scalar()
+        if not got:
+            raise BrowserBusyError("Another ShiftTrack job is already running for this account")
+        try:
+            yield
+        finally:
+            conn.execute(text("SELECT pg_advisory_unlock(:c, hashtext(:a))"),
+                         {"c": ACCOUNT_LOCK_CLASS, "a": str(account_id)})
+            conn.commit()
+    finally:
+        conn.close()
+
+
+def account_lock_held(account_id: object) -> bool:
+    with get_engine().connect() as conn:
+        return bool(
+            conn.execute(
+                text(
+                    "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND granted AND objsubid = 2 "
+                    "AND classid::bigint = :c AND objid::int = hashtext(:a))"
+                ),
+                {"c": ACCOUNT_LOCK_CLASS, "a": str(account_id)},
+            ).scalar()
+        )

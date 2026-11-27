@@ -9,6 +9,7 @@ from dataclasses import dataclass
 
 from playwright.sync_api import BrowserContext, Page, sync_playwright
 
+from app.automation.credentials import AccountCredentials
 from app.automation.session_manager import SessionManager
 from app.core.config import Settings
 
@@ -26,13 +27,14 @@ class BrowserSession:
 
 
 @contextlib.contextmanager
-def open_browser(cfg: Settings, *, reuse_session: bool = True) -> Iterator[BrowserSession]:
+def open_browser(cfg: Settings, creds: AccountCredentials | None, *, reuse_session: bool = True) -> Iterator[BrowserSession]:
+    """Browser mode is single-account (the default account); its cookies stay in <data>/browser."""
     headless = cfg.browser_headless
     if not headless and not os.environ.get("DISPLAY"):
         log.warning("BROWSER_HEADLESS=false but no DISPLAY is available (Docker?) - running headless")
         headless = True
 
-    sessions = SessionManager(cfg.browser_dir, cfg.shifttrack_username)
+    sessions = SessionManager(cfg.browser_dir, creds.username if creds else "")
     with sync_playwright() as pw:
         # Playwright talks to Chromium over a pipe; no --remote-debugging-port is opened.
         browser = pw.chromium.launch(headless=headless, args=["--disable-dev-shm-usage"])

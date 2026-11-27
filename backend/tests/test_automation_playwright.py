@@ -8,6 +8,7 @@ import pytest
 
 from app.core.config import get_settings
 from app.models import AutomationExecution, DailyUpdate, ExecutionStatus, ExecutionType, UpdateStatus
+from app.repositories.account_repository import AccountRepository
 from app.services.automation_service import AutomationService
 from app.services.automation_service_errors import ConflictError
 from app.services.settings_service import SettingsService
@@ -47,8 +48,10 @@ def test_login_success_and_session_reuse(db):
 
 
 def test_wrong_password_reports_auth_failure(db):
-    cfg = get_settings().model_copy(update={"shifttrack_password": type(get_settings().shifttrack_password)("wrong")})
-    ex = run(db, ExecutionType.login, svc=AutomationService(cfg))
+    repo = AccountRepository(db)
+    repo.set_password(repo.default(), "wrong")
+    db.commit()
+    ex = run(db, ExecutionType.login, svc=AutomationService(get_settings()))
     assert ex.execution_status == ExecutionStatus.failed
     assert "Invalid email or password" in ex.error_message and ex.details["login_ok"] is False
 

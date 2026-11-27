@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from app.core.config import get_settings
-from app.scheduler.scheduler import END_JOB, START_JOB, SchedulerWorker
+from app.scheduler.scheduler import SchedulerWorker
 from app.services.settings_service import SettingsService
 
 TZ = get_settings().tz
@@ -75,12 +75,12 @@ def test_scheduler_follows_calendar(db):
     db.commit()
     w = _worker_at(datetime(2026, 11, 27, 8, 0, tzinfo=TZ))
     w.sync()
-    assert w.scheduler.get_job(START_JOB) is None and w.scheduler.get_job(END_JOB) is not None
+    assert w.scheduler.get_job(w.planner().start_job) is None and w.scheduler.get_job(w.planner().end_job) is not None
 
     w = _worker_at(datetime(2026, 11, 28, 8, 0, tzinfo=TZ))  # 4th Saturday -> working by default
     w.sync()
-    assert w.scheduler.get_job(START_JOB) is not None and w.scheduler.get_job(END_JOB) is not None
+    assert w.scheduler.get_job(w.planner().start_job) is not None and w.scheduler.get_job(w.planner().end_job) is not None
 
     w = _worker_at(datetime(2026, 11, 21, 8, 0, tzinfo=TZ))  # 3rd Saturday -> off
     w.sync()
-    assert w.scheduler.get_job(START_JOB) is None and w.scheduler.get_job(END_JOB) is None
+    assert w.scheduler.get_job(w.planner().start_job) is None and w.scheduler.get_job(w.planner().end_job) is None

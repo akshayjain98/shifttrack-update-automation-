@@ -1,6 +1,8 @@
 """Month calendar: which days the tracker is started / ended, plus updates written in advance."""
 from __future__ import annotations
 
+import uuid
+
 import calendar as pycal
 import re
 from datetime import date
@@ -10,10 +12,11 @@ from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user
+from app.api.deps import current_account, current_user
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.models import DailyUpdate
+from app.repositories.update_repository import UpdateRepository
 from app.services.settings_service import SettingsService
 from app.utils.helpers import local_today
 
@@ -31,18 +34,19 @@ def _nth_saturday(d: date) -> int | None:
 
 
 @router.get("")
-def month(month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"), db: Session = Depends(get_db)) -> dict:
+def month(month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"), db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> dict:
     today = local_today()
     y, m = (int(month[:4]), int(month[5:])) if month else (today.year, today.month)
     if not 1 <= m <= 12:
         raise HTTPException(422, "Invalid month")
-    s = SettingsService(db)
+    s = SettingsService(db, account_id=account_id)
     overrides = s.day_overrides()
     first, last = date(y, m, 1), date(y, m, pycal.monthrange(y, m)[1])
     updates = {
         u.update_date: u
         for u in db.execute(
-            select(DailyUpdate).where(DailyUpdate.update_date >= first, DailyUpdate.update_date <= last)
+            select(DailyUpdate).where(DailyUpdate.update_date >= first, DailyUpdate.update_date <= last,
+                                      UpdateRepository(db, s.account_id).scope)
         ).scalars()
     }
     days = []
@@ -77,11 +81,11 @@ def month(month: str | None = Query(default=None, pattern=r"^\d{4}-\d{2}$"), db:
 
 
 @router.put("/{day}")
-def set_day(day: str, body: DayOverride, db: Session = Depends(get_db)) -> dict:
+def set_day(day: str, body: DayOverride, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> dict:
     if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
         raise HTTPException(422, "Date must be YYYY-MM-DD")
     d = date.fromisoformat(day)
-    s = SettingsService(db)
+    s = SettingsService(db, account_id=account_id)
     if body.reset:
         s.set_day_override(d, None, None)
         # also drop a legacy "skip date" for this day

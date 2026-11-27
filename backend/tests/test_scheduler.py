@@ -7,7 +7,7 @@ import pytest
 
 from app.core.config import get_settings
 from app.models import AutomationExecution, ExecutionStatus, UpdateStatus
-from app.scheduler.scheduler import END_JOB, START_JOB, SchedulerWorker, new_plan
+from app.scheduler.scheduler import SchedulerWorker, new_plan
 from app.services.automation_service import AutomationService
 from app.services.settings_service import SettingsService
 from app.services.update_service import UpdateService
@@ -39,7 +39,7 @@ def test_disabled_by_default_schedules_nothing(db):
     w = _worker_at(datetime(2026, 11, 27, 8, 0, tzinfo=TZ))  # Friday
     plan = w.sync()
     assert plan["date"] == "2026-11-27"
-    assert w.scheduler.get_job(START_JOB) is None and w.scheduler.get_job(END_JOB) is None
+    assert w.scheduler.get_job(w.planner().start_job) is None and w.scheduler.get_job(w.planner().end_job) is None
 
 
 def test_enabled_workday_schedules_start_and_end(db):
@@ -47,8 +47,8 @@ def test_enabled_workday_schedules_start_and_end(db):
     db.commit()
     w = _worker_at(datetime(2026, 11, 27, 8, 0, tzinfo=TZ))
     plan = w.sync()
-    assert w.scheduler.get_job(START_JOB).trigger.run_date == datetime.fromisoformat(plan["start_at"])
-    assert w.scheduler.get_job(END_JOB).trigger.run_date == datetime.fromisoformat(plan["end_at"])
+    assert w.scheduler.get_job(w.planner().start_job).trigger.run_date == datetime.fromisoformat(plan["start_at"])
+    assert w.scheduler.get_job(w.planner().end_job).trigger.run_date == datetime.fromisoformat(plan["end_at"])
     # The plan is stable across syncs / restarts
     assert _worker_at(datetime(2026, 11, 27, 8, 5, tzinfo=TZ)).sync()["start_at"] == plan["start_at"]
     db.expire_all()
@@ -60,10 +60,10 @@ def test_weekend_and_skipped_dates_do_nothing(db):
     db.commit()
     w = _worker_at(datetime(2026, 11, 21, 8, 0, tzinfo=TZ))  # 3rd Saturday, not a work day
     w.sync()
-    assert w.scheduler.get_job(START_JOB) is None
+    assert w.scheduler.get_job(w.planner().start_job) is None
     w = _worker_at(datetime(2026, 11, 27, 8, 0, tzinfo=TZ))  # skipped (leave)
     w.sync()
-    assert w.scheduler.get_job(START_JOB) is None
+    assert w.scheduler.get_job(w.planner().start_job) is None
 
 
 def test_missed_start_is_not_run_late(db):
@@ -71,8 +71,8 @@ def test_missed_start_is_not_run_late(db):
     db.commit()
     w = _worker_at(datetime(2026, 11, 27, 14, 0, tzinfo=TZ))
     plan = w.sync()
-    assert plan["start_status"] == "missed" and w.scheduler.get_job(START_JOB) is None
-    assert w.scheduler.get_job(END_JOB) is not None
+    assert plan["start_status"] == "missed" and w.scheduler.get_job(w.planner().start_job) is None
+    assert w.scheduler.get_job(w.planner().end_job) is not None
 
 
 @pytest.mark.browser

@@ -9,6 +9,7 @@ from urllib.parse import urljoin
 from playwright.sync_api import Error as PlaywrightError
 from playwright.sync_api import Page
 
+from app.automation.credentials import AccountCredentials
 from app.automation.errors import AuthenticationError, ConfigurationError, ManualInterventionRequired
 from app.automation.locators import any_visible, describe, find_visible, resolve
 from app.automation.mapping import LoginSpec
@@ -37,21 +38,22 @@ def is_authenticated(page: Page, cfg: Settings, spec: LoginSpec) -> bool:
     return not _on_login_page(page, spec)
 
 
-def ensure_authenticated(page: Page, cfg: Settings, spec: LoginSpec, step: StepLogger) -> dict:
+def ensure_authenticated(page: Page, cfg: Settings, spec: LoginSpec, step: StepLogger,
+                         creds: AccountCredentials | None) -> dict:
     step("Opening ShiftTrack")
     if is_authenticated(page, cfg, spec):
         step("Existing session is still valid")
         return {"reused_session": True, "url": page.url}
 
-    if not cfg.shifttrack_configured:
-        raise ConfigurationError("SHIFTTRACK_USERNAME and SHIFTTRACK_PASSWORD must be set in .env")
+    if creds is None or not creds.configured:
+        raise ConfigurationError("No ShiftTrack account is configured. Add one in Settings → Accounts.")
 
     timeout = cfg.browser_timeout
     step("Login form detected; entering credentials")
     user, _ = resolve(page, spec.username, timeout, "username field")
     pwd, _ = resolve(page, spec.password, timeout, "password field")
-    user.fill(cfg.shifttrack_username)
-    pwd.fill(cfg.shifttrack_password.get_secret_value())
+    user.fill(creds.username)
+    pwd.fill(creds.password)
     if spec.remember_me:
         found = find_visible(page, spec.remember_me)
         if found:

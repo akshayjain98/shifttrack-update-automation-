@@ -13,6 +13,7 @@ from playwright.sync_api import Page
 from app.automation.api_client import END_PATH
 from app.automation import authentication, form_detector, form_filler, navigation, submission, tracker
 from app.automation.authentication import settle
+from app.automation.credentials import AccountCredentials
 from app.automation.errors import ConfigurationError, ElementNotFound, FormValidationError
 from app.automation.form_filler import UpdateData
 from app.automation.locators import resolve
@@ -23,14 +24,15 @@ StepLogger = Callable[[str], None]
 
 
 class ShiftTrackService:
-    def __init__(self, cfg: Settings, mapping: FieldMapping, step: StepLogger):
+    def __init__(self, cfg: Settings, mapping: FieldMapping, step: StepLogger, creds: AccountCredentials | None):
         self.cfg = cfg
+        self.creds = creds
         self.mapping = mapping
         self.step = step
         self.timeout = cfg.browser_timeout
 
     def login(self, page: Page) -> dict:
-        return authentication.ensure_authenticated(page, self.cfg, self.mapping.login, self.step)
+        return authentication.ensure_authenticated(page, self.cfg, self.mapping.login, self.step, self.creds)
 
     def inspect(self, page: Page, snapshot: Callable[[str], str]) -> dict:
         """Log in, snapshot the landing page, try the configured navigation, snapshot again."""

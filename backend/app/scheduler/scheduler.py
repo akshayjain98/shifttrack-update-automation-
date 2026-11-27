@@ -14,6 +14,10 @@ overrides (start only, end only, both, none) set on the dashboard's Calendar pag
 
 The plan is stored in the database (so restarts don't re-roll it) and shown on the dashboard.
 A sync every minute picks up settings changes made in the dashboard.
+
+Multiple ShiftTrack accounts: in API mode every active account gets its own AccountPlanner (own
+random times, own plan, own jobs ``tracker-start:<account id>``), and their jobs run in parallel in
+APScheduler's thread pool. Browser mode is single-account: only the default account is planned.
 """
 from __future__ import annotations
 
@@ -21,8 +25,10 @@ import logging
 import random
 import signal
 import threading
+import uuid
 from datetime import date, datetime, time, timedelta
 
+from apscheduler.executors.pool import ThreadPoolExecutor
 from apscheduler.schedulers.blocking import BlockingScheduler
 from apscheduler.triggers.date import DateTrigger
 
@@ -30,13 +36,15 @@ from app.core.config import get_settings
 from app.core.database import db_session
 from app.core.logging import configure_logging
 from app.models import ExecutionStatus
+from app.repositories.account_repository import AccountRepository
 from app.scheduler import jobs
 from app.services.settings_service import SettingsService
 from app.utils.helpers import utcnow
 from app.utils.validators import window_minutes
 
 log = logging.getLogger("scheduler")
-START_JOB, END_JOB = "tracker-start", "tracker-end"
+START_JOB, END_JOB = "tracker-start", "tracker-end"   # job ids are "<prefix>:<account id>"
+MAX_WORKERS = 20                                       # parallel jobs across accounts (API mode)
 START_GRACE = timedelta(minutes=45)   # a missed start (e.g. restart) is still run within this delay
 END_CUTOFF = time(23, 30)             # stop retrying the end after this local time
 
@@ -61,22 +69,39 @@ def new_plan(day: date, start_window: str, end_window: str, tz, rng: random.Rand
     }
 
 
-class SchedulerWorker:
-    def __init__(self, svc=None) -> None:  # noqa: ANN001
-        self.cfg = get_settings()
-        self.tz = self.cfg.tz
-        self.svc = svc
-        self.scheduler = BlockingScheduler(timezone=self.tz)
+def job_id(prefix: str, account_id: uuid.UUID | None) -> str:
+    return f"{prefix}:{account_id or 'none'}"
+
+
+class AccountPlanner:
+    """Today's start/end plan and jobs for one ShiftTrack account."""
+
+    def __init__(self, worker: "SchedulerWorker", account_id: uuid.UUID | None) -> None:
+        self.worker = worker
+        self.account_id = account_id
+        self.start_job = job_id(START_JOB, account_id)
+        self.end_job = job_id(END_JOB, account_id)
         self._lock = threading.RLock()
         self._busy: set[str] = set()  # jobs currently executing (never re-scheduled while running)
 
-    # ------------------------------------------------------------------ plan
-    def now(self) -> datetime:
-        return datetime.now(self.tz)
+    @property
+    def scheduler(self) -> BlockingScheduler:
+        return self.worker.scheduler
 
+    @property
+    def tz(self):  # noqa: ANN201
+        return self.worker.tz
+
+    def now(self) -> datetime:
+        return self.worker.now()
+
+    def _settings(self, db) -> SettingsService:  # noqa: ANN001
+        return SettingsService(db, self.worker.cfg, account_id=self.account_id)
+
+    # ------------------------------------------------------------------ plan
     def _load(self) -> tuple[dict, dict]:
         with db_session() as db:
-            s = SettingsService(db, self.cfg)
+            s = self._settings(db)
             conf = {
                 "enabled": s.automation_enabled(),
                 "start_window": s.start_window(),
@@ -87,8 +112,13 @@ class SchedulerWorker:
 
     def _save_plan(self, plan: dict) -> None:
         with db_session() as db:
-            SettingsService(db, self.cfg).set_tracker_plan(plan)
+            self._settings(db).set_tracker_plan(plan)
             db.commit()
+
+    def remove_jobs(self) -> None:
+        for jid in (self.start_job, self.end_job):
+            if jid not in self._busy and self.scheduler.get_job(jid):
+                self.scheduler.remove_job(jid)
 
     def sync(self) -> dict:
         """Ensure today's plan exists and the one-off jobs match it. Returns the plan."""
@@ -99,7 +129,8 @@ class SchedulerWorker:
             if plan.get("date") != today.isoformat():
                 plan = new_plan(today, conf["start_window"], conf["end_window"], self.tz)
                 self._save_plan(plan)
-                log.info("Planned %s: start %s, end %s", plan["date"], plan["start_at"][11:19], plan["end_at"][11:19])
+                log.info("[%s] Planned %s: start %s, end %s", self.label, plan["date"], plan["start_at"][11:19],
+                         plan["end_at"][11:19])
             elif plan.get("windows") != windows:
                 # Windows edited today: re-roll only what has not happened yet.
                 fresh = new_plan(today, conf["start_window"], conf["end_window"], self.tz)
@@ -111,9 +142,7 @@ class SchedulerWorker:
                 self._save_plan(plan)
             day = conf["day"]
             active = conf["enabled"] and (day["start"] or day["end"])
-            for job_id in (START_JOB, END_JOB):
-                if job_id not in self._busy and self.scheduler.get_job(job_id):
-                    self.scheduler.remove_job(job_id)
+            self.remove_jobs()
             if active:
                 if day["end"] and not plan.get("update_prepared"):
                     self._prepare_update(plan, today)
@@ -121,15 +150,20 @@ class SchedulerWorker:
             self._publish(plan, conf)
             return plan
 
+    @property
+    def label(self) -> str:
+        return str(self.account_id)[:8] if self.account_id else "no-account"
+
     def _prepare_update(self, plan: dict, today: date) -> None:
         """Put a random text from your update list on today's update, unless you already wrote one."""
         from app.services.update_service import UpdateService
 
         with db_session() as db:
-            existing = UpdateService(db, self.cfg).repo.get_by_date(today)
-            upd = existing or UpdateService(db, self.cfg).ensure_from_pool(today)
+            svc = UpdateService(db, self.worker.cfg, account_id=self.account_id)
+            existing = svc.repo.get_by_date(today)
+            upd = existing or svc.ensure_from_pool(today)
             if upd is not None and existing is None:
-                log.info("Today's update picked at random from your update list")
+                log.info("[%s] Today's update picked at random from your update list", self.label)
                 plan.setdefault("notes", []).append("Today's update was picked at random from your update list.")
         plan["update_prepared"] = upd is not None
         self._save_plan(plan)
@@ -138,15 +172,15 @@ class SchedulerWorker:
         now = self.now()
         start_at = datetime.fromisoformat(plan["start_at"])
         end_at = datetime.fromisoformat(plan["end_at"])
-        if start and plan["start_status"] == "pending" and START_JOB not in self._busy:
+        if start and plan["start_status"] == "pending" and self.start_job not in self._busy:
             if start_at > now:
-                self.scheduler.add_job(self.run_start, DateTrigger(start_at), id=START_JOB)
+                self.scheduler.add_job(self.run_start, DateTrigger(start_at), id=self.start_job)
             elif now - start_at <= START_GRACE:
-                self.scheduler.add_job(self.run_start, DateTrigger(now + timedelta(seconds=5)), id=START_JOB)
+                self.scheduler.add_job(self.run_start, DateTrigger(now + timedelta(seconds=5)), id=self.start_job)
             else:
                 plan["start_status"] = "missed"
                 self._save_plan(plan)
-        if end and plan["end_status"] == "pending" and END_JOB not in self._busy:
+        if end and plan["end_status"] == "pending" and self.end_job not in self._busy:
             when = end_at if end_at > now else now + timedelta(seconds=10)
             cutoff = datetime.combine(date.fromisoformat(plan["date"]), END_CUTOFF, tzinfo=self.tz)
             if when > cutoff:
@@ -155,13 +189,14 @@ class SchedulerWorker:
                     f"Minimum work time cannot be reached before {END_CUTOFF:%H:%M}; the session was NOT ended automatically.")
                 self._save_plan(plan)
             else:
-                self.scheduler.add_job(self.run_end, DateTrigger(when), id=END_JOB)
+                self.scheduler.add_job(self.run_end, DateTrigger(when), id=self.end_job)
 
     def _publish(self, plan: dict, conf: dict) -> None:
         with db_session() as db:
-            s = SettingsService(db, self.cfg)
+            s = self._settings(db)
             state = s.scheduler_state()
-            next_runs = [j.trigger.run_date.isoformat() for j in (self.scheduler.get_job(START_JOB), self.scheduler.get_job(END_JOB)) if j]
+            jobs_ = (self.scheduler.get_job(self.start_job), self.scheduler.get_job(self.end_job))
+            next_runs = [j.trigger.run_date.isoformat() for j in jobs_ if j]
             s.set_scheduler_state({
                 **{k: v for k, v in state.items() if k == "last_run"},
                 "heartbeat": utcnow().isoformat(),
@@ -175,7 +210,7 @@ class SchedulerWorker:
     # ------------------------------------------------------------------ jobs
     def _record(self, what: str, ex) -> None:  # noqa: ANN001
         with db_session() as db:
-            s = SettingsService(db, self.cfg)
+            s = self._settings(db)
             state = s.scheduler_state()
             state["last_run"] = {"job": what, "at": utcnow().isoformat(),
                                  "execution_id": str(ex.id) if ex else None,
@@ -184,11 +219,11 @@ class SchedulerWorker:
             db.commit()
 
     def run_start(self) -> None:
-        self._busy.add(START_JOB)
+        self._busy.add(self.start_job)
         try:
-            ex = jobs.start_tracker_job(self.svc)
+            ex = jobs.start_tracker_job(self.worker.svc, account_id=self.account_id)
         except Exception:  # noqa: BLE001
-            log.exception("Scheduled job crashed")
+            log.exception("[%s] Scheduled job crashed", self.label)
             ex = None
         self._record("start", ex)
         with self._lock:
@@ -205,15 +240,15 @@ class SchedulerWorker:
                 plan.setdefault("notes", []).append(f"Start failed: {ex.error_message}")
             plan["start_execution_id"] = str(ex.id) if ex else None
             self._save_plan(plan)
-            self._busy.discard(START_JOB)
+            self._busy.discard(self.start_job)
         self.sync()
 
     def run_end(self) -> None:
-        self._busy.add(END_JOB)
+        self._busy.add(self.end_job)
         try:
-            ex = jobs.end_session_job(self.svc)
+            ex = jobs.end_session_job(self.worker.svc, account_id=self.account_id)
         except Exception:  # noqa: BLE001
-            log.exception("Scheduled job crashed")
+            log.exception("[%s] Scheduled job crashed", self.label)
             ex = None
         self._record("end", ex)
         with self._lock:
@@ -238,15 +273,79 @@ class SchedulerWorker:
                 if ex.error_message:
                     plan.setdefault("notes", []).append(f"{self.now():%H:%M} {ex.error_message}")
             self._save_plan(plan)
-            self._busy.discard(END_JOB)
+            self._busy.discard(self.end_job)
         self.sync()
+
+
+class SchedulerWorker:
+    """The scheduler process: one AccountPlanner per automated ShiftTrack account."""
+
+    def __init__(self, svc=None) -> None:  # noqa: ANN001
+        self.cfg = get_settings()
+        self.tz = self.cfg.tz
+        self.svc = svc
+        self.scheduler = BlockingScheduler(timezone=self.tz, executors={"default": ThreadPoolExecutor(MAX_WORKERS)})
+        self._lock = threading.RLock()
+        self.planners: dict[uuid.UUID | None, AccountPlanner] = {}
+
+    def now(self) -> datetime:
+        return datetime.now(self.tz)
+
+    def accounts_to_run(self) -> tuple[list[uuid.UUID | None], uuid.UUID | None]:
+        """API mode: every active account. Browser mode: only the default account (single-account)."""
+        with db_session() as db:
+            repo = AccountRepository(db)
+            default_id = repo.default_id()
+            api_mode = SettingsService(db, self.cfg, account_id=default_id).api_mode()
+            if api_mode:
+                ids = [a.id for a in repo.list(active_only=True)]
+            else:
+                default = repo.default()
+                ids = [default.id] if default is not None and default.is_active else []
+            if not repo.list():
+                ids = [None]  # no account yet: still keep the (legacy, unscoped) plan up to date
+            return ids, default_id
+
+    def planner(self, account_id: uuid.UUID | None = None) -> AccountPlanner:
+        """The planner of an account (default account when None)."""
+        if account_id is None:
+            _, account_id = self.accounts_to_run()
+        with self._lock:
+            if account_id not in self.planners:
+                self.planners[account_id] = AccountPlanner(self, account_id)
+            return self.planners[account_id]
+
+    def sync_all(self) -> dict[uuid.UUID | None, dict]:
+        ids, _ = self.accounts_to_run()
+        with self._lock:
+            for gone in set(self.planners) - set(ids):
+                self.planners.pop(gone).remove_jobs()
+                log.info("Stopped planning account %s", str(gone)[:8])
+        plans: dict[uuid.UUID | None, dict] = {}
+        for account_id in ids:
+            try:
+                plans[account_id] = self.planner(account_id).sync()
+            except Exception:  # noqa: BLE001 - one broken account must not stop the others
+                log.exception("Sync failed for account %s", str(account_id)[:8])
+        return plans
+
+    # Single-account helpers (default account), used by the tests and kept for compatibility.
+    def sync(self, account_id: uuid.UUID | None = None) -> dict:
+        self.sync_all()
+        return self.planner(account_id).sync()
+
+    def run_start(self, account_id: uuid.UUID | None = None) -> None:
+        self.planner(account_id).run_start()
+
+    def run_end(self, account_id: uuid.UUID | None = None) -> None:
+        self.planner(account_id).run_end()
 
     # ------------------------------------------------------------------ main
     def run(self) -> None:
-        self.sync()
-        self.scheduler.add_job(self.sync, "interval", seconds=60, id="sync", max_instances=1, coalesce=True)
+        self.sync_all()
+        self.scheduler.add_job(self.sync_all, "interval", seconds=60, id="sync", max_instances=1, coalesce=True)
         signal.signal(signal.SIGTERM, lambda *_: self.scheduler.shutdown(wait=False))
-        log.info("Scheduler started (tz=%s)", self.cfg.app_timezone)
+        log.info("Scheduler started (tz=%s, %d account(s))", self.cfg.app_timezone, len(self.planners))
         self.scheduler.start()
 
 

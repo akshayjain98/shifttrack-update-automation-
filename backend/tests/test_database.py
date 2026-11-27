@@ -14,7 +14,8 @@ def test_migrations_created_schema():
     tables = set(inspect(get_engine()).get_table_names())
     assert {"daily_updates", "automation_executions", "application_settings", "users", "alembic_version"} <= tables
     idx = {i["name"] for i in inspect(get_engine()).get_indexes("daily_updates")}
-    assert "uq_daily_updates_update_date" in idx
+    assert "uq_daily_updates_account_date" in idx
+    assert "shifttrack_accounts" in tables
 
 
 def test_unique_update_per_date(db):

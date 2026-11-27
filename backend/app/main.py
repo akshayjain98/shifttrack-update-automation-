@@ -36,6 +36,23 @@ def seed_admin() -> None:
         log.info("Created dashboard user '%s'", cfg.admin_username)
 
 
+def seed_default_account() -> None:
+    """First start after an upgrade/fresh install: SHIFTTRACK_USERNAME/PASSWORD become the default account."""
+    from app.repositories.account_repository import AccountRepository
+
+    cfg = get_settings()
+    if not cfg.shifttrack_configured:
+        return
+    with db_session() as db:
+        repo = AccountRepository(db)
+        if repo.list():
+            return
+        repo.create(label="Default", username=cfg.shifttrack_username,
+                    password=cfg.shifttrack_password.get_secret_value())
+        db.commit()
+        log.info("Created the default ShiftTrack account from .env")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):  # noqa: ANN201
     cfg = get_settings()  # validates configuration; fails fast on bad .env
@@ -43,6 +60,7 @@ async def lifespan(app: FastAPI):  # noqa: ANN201
     for d in (cfg.screenshots_dir, cfg.browser_dir):
         d.mkdir(parents=True, exist_ok=True)
     seed_admin()
+    seed_default_account()
     with db_session() as db:
         n = AutomationService(cfg).recover_stale(db)
         if n:
@@ -66,7 +84,7 @@ def create_app() -> FastAPI:
         allow_origins=cfg.cors_origin_list,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type", CSRF_HEADER, "Authorization"],
+        allow_headers=["Content-Type", CSRF_HEADER, "Authorization", "X-Account-Id"],
     )
 
     @app.middleware("http")

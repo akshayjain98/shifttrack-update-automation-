@@ -4,7 +4,7 @@ import enum
 import uuid
 from datetime import date, datetime
 
-from sqlalchemy import Date, DateTime, Enum, Index, String, Text, func
+from sqlalchemy import Date, DateTime, Enum, ForeignKey, Index, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -28,6 +28,10 @@ class DailyUpdate(Base):
     __tablename__ = "daily_updates"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    # NULL only before the first ShiftTrack account exists (adopted when it is created).
+    account_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("shifttrack_accounts.id", ondelete="CASCADE")
+    )
     update_date: Mapped[date] = mapped_column(Date, nullable=False)
     yesterday_work: Mapped[str] = mapped_column(Text, nullable=False, default="")
     today_plan: Mapped[str] = mapped_column(Text, nullable=False, default="")
@@ -51,7 +55,8 @@ class DailyUpdate(Base):
     executions = relationship("AutomationExecution", back_populates="daily_update", passive_deletes=True)
 
     __table_args__ = (
-        # One update per day: the first line of defence against duplicate submissions.
-        Index("uq_daily_updates_update_date", "update_date", unique=True),
+        # One update per account per day: the first line of defence against duplicate submissions.
+        Index("uq_daily_updates_account_date", "account_id", "update_date", unique=True,
+              postgresql_nulls_not_distinct=True),
         Index("ix_daily_updates_status", "status"),
     )

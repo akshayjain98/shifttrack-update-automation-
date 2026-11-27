@@ -59,6 +59,32 @@ Pick the mode in **Settings → ShiftTrack connection mode**; it applies from th
 * **`browser`:** the original Playwright flow driven by the field mapping, with screenshots. Use it as
   a fallback if ShiftTrack changes its API.
 
+### Multiple ShiftTrack accounts
+
+One dashboard login (the admin) can run the automation for **several ShiftTrack accounts**,
+for example a few colleagues. This works in **API mode only**:
+
+* **Settings → ShiftTrack accounts:** add, edit, test, disable, delete accounts and pick the *default*.
+  Passwords are write-only, encrypted at rest with a key derived from `APP_SECRET_KEY`, and never returned.
+  Each account keeps its own encrypted API token (`<DATA_DIR>/browser/accounts/<id>/api_token.enc`).
+* **The Account selector in the header** (shown in API mode once there are two or more accounts) picks which
+  account the dashboard shows and changes: its tracker, calendar, update list, windows, minimum hours,
+  project defaults, updates and history. The dashboard also has an **All accounts today** overview.
+* **Per account:** automation on/off, start/end windows, minimum work time, work days, Saturdays, calendar
+  overrides, update list, fallback text, default form values (project), today's plan, API verification.
+  **Global:** connection mode, AI consent and the browser field mapping.
+* **Scheduler:** every active account gets its own random start/end moments and jobs. Jobs of different
+  accounts run **in parallel**; jobs of the same account never overlap (a PostgreSQL advisory lock per account).
+* **Browser mode is single-account:** only the default account is automated, and jobs for other accounts
+  are refused. The Account selector is hidden.
+* **Upgrading:** `SHIFTTRACK_USERNAME`/`SHIFTTRACK_PASSWORD` from `.env` become the *default* account on the
+  first start (migration `0002_accounts`), and all existing settings, updates and history are moved onto it.
+  After that the `.env` credentials are not read again; manage accounts in the dashboard. Each account needs
+  one successful **Test login** before it can submit.
+
+API calls choose the account with the `X-Account-Id: <account id>` header. Without the header, the default
+account is used.
+
 ## 2. Prerequisites
 
 * Docker Engine 24+ with the Compose v2 plugin (`docker compose version`).
@@ -263,7 +289,11 @@ POST /api/v1/automation/verify/{update_id}   {"submitted": true|false}
 GET  /api/v1/automation/status
 GET  /api/v1/history[?execution_type=&status=&update_id=]   GET /api/v1/history/{id}[/screenshot?name=]
 GET|PUT /api/v1/settings          GET /api/v1/shifttrack/config   POST /api/v1/shifttrack/test-connection
+GET|POST /api/v1/accounts         GET|PUT|DELETE /api/v1/accounts/{id}   POST /api/v1/accounts/{id}/default
 ```
+
+Account-scoped endpoints (updates, calendar, automation, history, settings, shifttrack) act on the account in
+the `X-Account-Id` header, or on the default account when it is missing.
 
 Browser jobs return `202 {execution_id}`. Poll `GET /api/v1/history/{execution_id}` until it is no
 longer `running`. In `APP_ENV=development`, interactive docs are at `http://localhost:8000/docs`.

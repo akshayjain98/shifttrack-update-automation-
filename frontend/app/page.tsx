@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState } from "react";
 
 import { AutomationPanel } from "@/components/automation/AutomationPanel";
 import { Card, PageHeader, StatusBadge, formatDateTime } from "@/components/common/ui";
+import { AccountsOverview } from "@/components/dashboard/AccountsOverview";
 import { StatusCards } from "@/components/dashboard/StatusCards";
 import { TrackerCard } from "@/components/dashboard/TrackerCard";
 import { api } from "@/services/api";
@@ -15,6 +16,8 @@ export default function DashboardPage() {
   const [today, setToday] = useState<DailyUpdate | null>(null);
   const [last, setLast] = useState<DailyUpdate | null>(null);
   const [recent, setRecent] = useState<Execution[]>([]);
+  const [multi, setMulti] = useState<{ on: boolean; current: string | null }>({ on: false, current: null });
+  const [tick, setTick] = useState(0);
 
   const load = useCallback(async () => {
     const [s, t, l, h] = await Promise.all([
@@ -27,6 +30,11 @@ export default function DashboardPage() {
     setToday(t);
     setLast(l.items[0] || null);
     setRecent(h.items);
+    setTick((n) => n + 1);
+  }, []);
+
+  useEffect(() => {
+    api.settings().then((x) => setMulti({ on: x.multi_account, current: x.account_id })).catch(() => {});
   }, []);
 
   useEffect(() => {
@@ -38,6 +46,7 @@ export default function DashboardPage() {
   return (
     <>
       <PageHeader title="Dashboard" subtitle="Starts and ends your ShiftTrack tracker, and submits your daily work update" />
+      {multi.on && <div className="mb-6"><AccountsOverview currentId={multi.current} refreshKey={tick} /></div>}
       <TrackerCard status={status} today={today} onChanged={() => load().catch(() => {})} />
       <div className="mt-6"><StatusCards status={status} today={today} lastSubmitted={last} /></div>
       <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-5">

@@ -6,10 +6,11 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, BackgroundTasks, Depends
 from sqlalchemy.orm import Session
 
-from app.api.deps import current_user
+from app.api.deps import current_account, current_user
+from app.automation.api_client import api_token_store
 from app.automation.session_manager import SessionManager
 from app.core.config import get_settings
-from app.core.database import browser_lock_held, get_db
+from app.core.database import account_lock_held, browser_lock_held, get_db
 from app.models import ExecutionStatus, ExecutionType
 from app.repositories.execution_repository import ExecutionRepository
 from app.schemas.automation import AutomationStatus, ExecutionOut, FillRequest, JobStarted, SkipTodayRequest
@@ -28,66 +29,67 @@ def _start(bg: BackgroundTasks, svc: AutomationService, execution_id: uuid.UUID,
 
 
 @router.post("/login", response_model=JobStarted, status_code=202)
-def login(bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStarted:
+def login(bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
     svc = AutomationService()
-    ex = svc.begin(db, ExecutionType.login)
+    ex = svc.begin(db, ExecutionType.login, account_id=account_id)
     return _start(bg, svc, ex.id, "Logging in to ShiftTrack")
 
 
 @router.post("/inspect-form", response_model=JobStarted, status_code=202)
-def inspect_form(bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStarted:
+def inspect_form(bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
     svc = AutomationService()
-    ex = svc.begin(db, ExecutionType.inspect)
+    ex = svc.begin(db, ExecutionType.inspect, account_id=account_id)
     return _start(bg, svc, ex.id, "Inspecting the ShiftTrack daily update form")
 
 
 @router.post("/fill", response_model=JobStarted, status_code=202)
-def fill(body: FillRequest, bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStarted:
+def fill(body: FillRequest, bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
     svc = AutomationService()
-    ex = svc.begin(db, ExecutionType.fill, update_id=body.update_id)
+    ex = svc.begin(db, ExecutionType.fill, update_id=body.update_id, account_id=account_id)
     return _start(bg, svc, ex.id, "Filling the form for preview (nothing will be submitted)")
 
 
 @router.post("/submit/{update_id}", response_model=JobStarted, status_code=202)
-def submit(update_id: uuid.UUID, bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStarted:
+def submit(update_id: uuid.UUID, bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
     svc = AutomationService()
-    ex = svc.begin_submission(db, update_id)
+    ex = svc.begin_submission(db, update_id, account_id=account_id)
     return _start(bg, svc, ex.id, "Submitting the approved update to ShiftTrack")
 
 
 @router.post("/verify/{update_id}", response_model=UpdateOut)
-def verify(update_id: uuid.UUID, body: VerifyRequest, db: Session = Depends(get_db)) -> UpdateOut:
+def verify(update_id: uuid.UUID, body: VerifyRequest, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> UpdateOut:
     """Record the outcome of an uncertain submission after checking ShiftTrack manually."""
-    return UpdateOut.model_validate(AutomationService().record_verification(db, update_id, submitted=body.submitted, note=body.note))
+    return UpdateOut.model_validate(AutomationService().record_verification(db, update_id, submitted=body.submitted, note=body.note,
+                                                                           account_id=account_id))
 
 
 @router.post("/run", response_model=JobStarted, status_code=202)
-def run(bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStarted:
+def run(bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
     svc = AutomationService()
-    ex = svc.begin(db, ExecutionType.run)
+    ex = svc.begin(db, ExecutionType.run, account_id=account_id)
     return _start(bg, svc, ex.id, "Running today's pipeline")
 
 
 @router.post("/tracker/check", response_model=JobStarted, status_code=202)
-def tracker_check(bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStarted:
+def tracker_check(bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
     """Read-only: log in and read the live ShiftTrack tracker state."""
     svc = AutomationService()
-    ex = svc.begin(db, ExecutionType.tracker_check)
+    ex = svc.begin(db, ExecutionType.tracker_check, account_id=account_id)
     return _start(bg, svc, ex.id, "Checking the ShiftTrack tracker")
 
 
 @router.post("/tracker/start", response_model=JobStarted, status_code=202)
-def tracker_start(bg: BackgroundTasks, db: Session = Depends(get_db)) -> JobStarted:
+def tracker_start(bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
     """Start the ShiftTrack Time Tracker now (no-op if it is already running)."""
     svc = AutomationService()
-    ex = svc.begin(db, ExecutionType.tracker_start)
+    ex = svc.begin(db, ExecutionType.tracker_start, account_id=account_id)
     return _start(bg, svc, ex.id, "Starting the ShiftTrack tracker")
 
 
 @router.post("/tracker/skip-today")
-def skip_today(body: SkipTodayRequest, db: Session = Depends(get_db)) -> dict:
+def skip_today(body: SkipTodayRequest, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> dict:
     """Leave / holiday: no automatic start or end today."""
-    s = SettingsService(db)
+    s = SettingsService(db, account_id=account_id)
     d = local_today()
     if body.skip:
         s.set_day_override(d, False, False)
@@ -101,17 +103,24 @@ def skip_today(body: SkipTodayRequest, db: Session = Depends(get_db)) -> dict:
 
 
 @router.post("/clear-session")
-def clear_session() -> dict:
-    AutomationService().clear_browser_session()
+def clear_session(db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> dict:
+    AutomationService().clear_browser_session(db, account_id)
     return {"ok": True}
 
 
 @router.get("/status", response_model=AutomationStatus)
-def automation_status(db: Session = Depends(get_db)) -> AutomationStatus:
+def automation_status(db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> AutomationStatus:
     cfg = get_settings()
-    settings = SettingsService(db, cfg)
-    repo = ExecutionRepository(db)
+    settings = SettingsService(db, cfg, account_id=account_id)
+    repo = ExecutionRepository(db, account_id)
     running = repo.running()
+    creds = settings.accounts.credentials(account_id)
+    if settings.api_mode():
+        session_stored = api_token_store(cfg, creds).exists()
+        busy = bool(running) or browser_lock_held() or (account_id is not None and account_lock_held(account_id))
+    else:
+        session_stored = SessionManager(cfg.browser_dir, creds.username if creds else "").exists()
+        busy = bool(running) or browser_lock_held()
 
     connection, checked_at, conn_msg = "unknown", None, None
     items, _ = repo.list(limit=30)
@@ -140,14 +149,13 @@ def automation_status(db: Session = Depends(get_db)) -> AutomationStatus:
         plan = {}
 
     return AutomationStatus(
-        busy=bool(running) or browser_lock_held(),
+        busy=busy,
         running_execution=ExecutionOut.model_validate(running[0]) if running else None,
-        shifttrack_configured=cfg.shifttrack_configured,
+        shifttrack_configured=bool(creds and creds.configured),
         connection=connection,
         connection_checked_at=checked_at,
         connection_message=conn_msg,
-        session_stored=SessionManager(cfg.browser_dir, cfg.shifttrack_username,
-                                      name="api_token" if settings.api_mode() else "storage_state").exists(),
+        session_stored=session_stored,
         auto_submit_env=cfg.auto_submit,
         auto_submit_effective=settings.auto_submit_effective(),
         mapping_verified=settings.mapping_verified(),
