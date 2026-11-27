@@ -244,7 +244,9 @@ class SettingsService:
                 raise ValueError("Work days are ISO weekdays 1 (Mon) .. 7 (Sun)")
             changes[K_WORK_DAYS] = days
         if K_UPDATE_POOL in changes:
-            items = [" ".join(str(x).split()) for x in changes[K_UPDATE_POOL]]
+            # Collapse spaces inside each line but keep line breaks, so bullet-point updates survive.
+            items = ["\n".join(ln for ln in (" ".join(raw.split()) for raw in str(x).splitlines()) if ln)
+                     for x in changes[K_UPDATE_POOL]]
             items = list(dict.fromkeys(x for x in items if x))  # drop blanks and duplicates, keep order
             short = [i + 1 for i, x in enumerate(items) if len(x) < 50]
             if short:

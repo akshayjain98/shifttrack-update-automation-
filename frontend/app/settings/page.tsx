@@ -30,7 +30,36 @@ function tabBadge(id: TabId, s: AppSettings): { kind: "ok" | "warn" | "muted"; t
   return null;
 }
 
-const poolItems = (t: string) => t.split("\n").map((x) => x.replace(/^\s*\d+[.)]\s*/, "").trim()).filter(Boolean);
+// Two formats are accepted (and can be mixed):
+//  * one update per line ("1. text" numbering is stripped);
+//  * a heading line such as "1st", "2nd", "Day 3", "#4" or "5." followed by the lines of that update.
+//    A block with several lines becomes one bullet-point update ("- a\n- b"); blank lines are ignored.
+const POOL_HEADING = /^\s*(?:#|day|update)?\s*\d+\s*(?:st|nd|rd|th)?\s*[.):-]?\s*$/i;
+const POOL_BULLET = /^\s*(?:[-*•●▪◦‣>]+|\d+[.)])\s*/;
+const poolItems = (t: string): string[] => {
+  const items: string[] = [];
+  let block: string[] | null = null;
+  const flush = () => {
+    if (block?.length) items.push(block.length === 1 ? block[0] : block.map((x) => `- ${x}`).join("\n"));
+    block = null;
+  };
+  for (const raw of t.replace(/\r/g, "").split("\n")) {
+    if (POOL_HEADING.test(raw)) { flush(); block = []; continue; }
+    const line = raw.replace(POOL_BULLET, "").trim();
+    if (!line) continue;
+    if (block) block.push(line);
+    else items.push(line);
+  }
+  flush();
+  return items;
+};
+const ordinal = (n: number) => {
+  const s = n % 100 >= 11 && n % 100 <= 13 ? "th" : ({ 1: "st", 2: "nd", 3: "rd" } as Record<number, string>)[n % 10] || "th";
+  return `${n}${s}`;
+};
+// Back to editable text: plain lines, or numbered blocks as soon as one update has several lines.
+const poolText = (items: string[]) =>
+  items.some((x) => x.includes("\n")) ? items.map((x, i) => `${ordinal(i + 1)}\n${x}`).join("\n\n") : items.join("\n");
 const poolLines = (t: string) => poolItems(t).length;
 const poolShort = (t: string) => poolItems(t).filter((x) => x.length < 50).length;
 
@@ -63,7 +92,7 @@ export default function SettingsPage() {
     setTk({ start: x.tracker_start_window, end: x.tracker_end_window, minH: String(x.tracker_min_work_minutes / 60),
       days: x.tracker_work_days, skip: x.tracker_skip_dates.join(", "), fallback: x.fallback_update_text });
     setMappingText(JSON.stringify(x.field_mapping, null, 2));
-    setPool(x.update_pool.join("\n"));
+    setPool(poolText(x.update_pool));
     setDefaults(Object.entries(x.default_form_values));
   };
 
@@ -182,15 +211,15 @@ export default function SettingsPage() {
           {tab === "updates" && (
             <>
             <Card title="My update list"
-              actions={<Button loading={busy === "pool"} disabled={pool === s.update_pool.join("\n")}
+              actions={<Button loading={busy === "pool"} disabled={pool === poolText(s.update_pool)}
                 onClick={() => save("pool", { update_pool: poolItems(pool) }, "Update list saved")}>Save list</Button>}>
               <p className="mb-3 text-sm text-slate-600">
-                One update per line ({poolLines(pool)} saved/entered). On every working day without an update you wrote yourself, one of these is picked
+                One update per line, or bullet-point updates: a heading line like <b>1st</b>, <b>2nd</b>… followed by the points of that update ({poolLines(pool)} updates entered). On every working day without an update you wrote yourself, one of these is picked
                 <b> at random</b> (never one used in the last 10 days) and submitted when the session ends. Each must be at least 50 characters.
               </p>
               <textarea className="input h-72 text-sm" spellCheck value={pool} onChange={(e) => setPool(e.target.value)}
                 placeholder="Attended the daily stand-up meeting and shared my progress with the team..." />
-              {poolShort(pool) > 0 && <p className="mt-1 text-xs text-amber-700">{poolShort(pool)} line(s) shorter than 50 characters.</p>}
+              {poolShort(pool) > 0 && <p className="mt-1 text-xs text-amber-700">{poolShort(pool)} update(s) shorter than 50 characters.</p>}
             </Card>
 
             <Card title="AI rewriting">

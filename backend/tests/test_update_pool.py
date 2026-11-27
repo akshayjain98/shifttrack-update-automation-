@@ -81,3 +81,13 @@ def test_end_session_uses_pool_when_nothing_written(db, mock_state, verified_map
     assert len(mock_state.submissions) == 1 and mock_state.submissions[0]["update"] in POOL
     upd = db.query(DailyUpdate).filter(DailyUpdate.update_date == local_today()).one()
     assert upd.status.value == "submitted"
+
+
+def test_pool_keeps_bullet_point_updates(auth_client):
+    bullets = "- Follow-up calls with the team\n-   Discussion with QA to resolve pending issues\n\n- Pair programming with the developer"
+    r = auth_client.put("/api/v1/settings", json={"update_pool": [bullets, POOL[0]]})
+    assert r.status_code == 200
+    assert r.json()["update_pool"] == [
+        "- Follow-up calls with the team\n- Discussion with QA to resolve pending issues\n- Pair programming with the developer",
+        POOL[0],
+    ]
