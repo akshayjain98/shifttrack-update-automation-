@@ -61,7 +61,11 @@ class AutomationStatus(BaseModel):
     workday_today: bool
     start_window: str
     end_window: str
-    min_work_minutes: int
+    min_work_minutes: int          # required today (8h with today's break taken, else the configured minimum)
+    base_min_work_minutes: int = 0  # the configured minimum without a break (default 8h30m)
+    break_enabled: bool = False
+    break_window: str = ""
+    break_minutes: int = 0
     timezone: str
     tracker: dict          # last known live ShiftTrack tracker state
     plan: dict             # today's planned start / end

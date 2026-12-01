@@ -48,6 +48,8 @@ class Settings(BaseSettings):
     tracker_start_window: str = "09:50-10:00"
     tracker_end_window: str = "18:00-18:30"
     tracker_min_work_minutes: int = Field(default=510, ge=0, le=16 * 60)
+    tracker_break_window: str = "13:30-13:45"
+    tracker_break_minutes: int = Field(default=30, ge=25, le=60)
 
     # Database
     database_url: str
@@ -71,7 +73,7 @@ class Settings(BaseSettings):
             raise ValueError(f"Unknown timezone: {v}") from exc
         return v
 
-    @field_validator("tracker_start_window", "tracker_end_window")
+    @field_validator("tracker_start_window", "tracker_end_window", "tracker_break_window")
     @classmethod
     def _window(cls, v: str) -> str:
         from app.utils.validators import validate_window

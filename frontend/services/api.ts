@@ -121,6 +121,8 @@ export const api = {
     request<DailyUpdate>(`/automation/verify/${update_id}`, { method: "POST", body: json({ submitted, note }) }),
   trackerCheck: () => request<JobStarted>("/automation/tracker/check", { method: "POST" }),
   trackerStart: () => request<JobStarted>("/automation/tracker/start", { method: "POST" }),
+  trackerPause: () => request<JobStarted>("/automation/tracker/pause", { method: "POST" }),
+  trackerResume: () => request<JobStarted>("/automation/tracker/resume", { method: "POST" }),
   skipToday: (skip: boolean) => request<{ date: string; skipped: boolean }>("/automation/tracker/skip-today", { method: "POST", body: json({ skip }) }),
   runPipeline: () => request<JobStarted>("/automation/run", { method: "POST" }),
   clearSession: () => request("/automation/clear-session", { method: "POST" }),

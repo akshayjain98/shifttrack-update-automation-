@@ -36,3 +36,15 @@ def end_session_job(svc: AutomationService | None = None, *,
                     account_id: uuid.UUID | None = None) -> AutomationExecution | None:
     """Daily update + End Session (only when >= minimum work time is tracked)."""
     return run_execution(ExecutionType.scheduled, svc, account_id=account_id)
+
+
+def pause_tracker_job(svc: AutomationService | None = None, *,
+                      account_id: uuid.UUID | None = None) -> AutomationExecution | None:
+    """Pause the tracker for the daily break."""
+    return run_execution(ExecutionType.tracker_pause, svc, account_id=account_id)
+
+
+def resume_tracker_job(svc: AutomationService | None = None, *,
+                       account_id: uuid.UUID | None = None) -> AutomationExecution | None:
+    """Resume the tracker after the daily break."""
+    return run_execution(ExecutionType.tracker_resume, svc, account_id=account_id)

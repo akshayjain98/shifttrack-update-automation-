@@ -67,6 +67,7 @@ export default function SettingsPage() {
   const toast = useToast();
   const [s, setS] = useState<AppSettings | null>(null);
   const [tk, setTk] = useState({ start: "", end: "", minH: "8.5", days: [] as number[], skip: "", fallback: "" });
+  const [brk, setBrk] = useState({ window: "", minutes: "30" });
   const [mappingText, setMappingText] = useState("");
   const [defaults, setDefaults] = useState<[string, string][]>([]);
   const [busy, setBusy] = useState<string | null>(null);
@@ -91,6 +92,7 @@ export default function SettingsPage() {
     setS(x);
     setTk({ start: x.tracker_start_window, end: x.tracker_end_window, minH: String(x.tracker_min_work_minutes / 60),
       days: x.tracker_work_days, skip: x.tracker_skip_dates.join(", "), fallback: x.fallback_update_text });
+    setBrk({ window: x.tracker_break_window, minutes: String(x.tracker_break_minutes) });
     setMappingText(JSON.stringify(x.field_mapping, null, 2));
     setPool(poolText(x.update_pool));
     setDefaults(Object.entries(x.default_form_values));
@@ -210,6 +212,37 @@ export default function SettingsPage() {
                     : "Set AUTO_SUBMIT=true in .env. Until then the end time only prepares a preview and waits for your approval (the tracker keeps running)."}
                 </Alert>
               </div>
+            </Card>
+
+            <Card title="Break">
+              <label className="mb-4 flex items-center gap-2 text-sm">
+                <input type="checkbox" checked={s.tracker_break_enabled} disabled={s.shifttrack_mode !== "api" && !s.tracker_break_enabled}
+                  onChange={(e) => save("break", { tracker_break_enabled: e.target.checked, tracker_break_window: brk.window,
+                    tracker_break_minutes: parseInt(brk.minutes || "0", 10) }, e.target.checked ? "Daily break enabled" : "Daily break disabled")} />
+                <span><b>Pause the tracker for a daily break</b></span>
+              </label>
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+                <div>
+                  <label className="label" htmlFor="bw">Break starts between ({s.timezone})</label>
+                  <input id="bw" className="input font-mono" value={brk.window} onChange={(e) => setBrk({ ...brk, window: e.target.value })} placeholder="13:30-13:45" />
+                </div>
+                <div>
+                  <label className="label" htmlFor="bm">Break length (minutes)</label>
+                  <input id="bm" type="number" step="1" min="25" max="60" className="input" value={brk.minutes} onChange={(e) => setBrk({ ...brk, minutes: e.target.value })} />
+                </div>
+                <div className="flex items-end">
+                  <Button loading={busy === "break-save"} disabled={brk.window === s.tracker_break_window && brk.minutes === String(s.tracker_break_minutes)}
+                    onClick={() => save("break-save", { tracker_break_window: brk.window, tracker_break_minutes: parseInt(brk.minutes || "0", 10) }, "Break saved")}>Save break</Button>
+                </div>
+              </div>
+              <p className="mt-2 text-xs text-slate-500">
+                At a random moment in the window the tracker is paused (ShiftTrack shows <b>BREAK</b> and does not count the time), then resumed after the break length (25-60 min, usually 25-30).
+                With the break taken, <b>{(Math.max(0, s.tracker_min_work_minutes - 30) / 60).toFixed(2).replace(/\.?0+$/, "")}h</b> tracked is enough to end the session; without a break the minimum above applies (<b>{(s.tracker_min_work_minutes / 60).toFixed(2).replace(/\.?0+$/, "")}h</b>).
+                The break must start after the start window and be over before the end window.
+              </p>
+              {s.shifttrack_mode !== "api" && (
+                <div className="mt-3"><Alert kind="warning">The break works in direct API mode only (ShiftTrack → connection mode).{s.tracker_break_enabled ? " It is switched on but inactive until you change the mode." : ""}</Alert></div>
+              )}
             </Card>
             </>
           )}

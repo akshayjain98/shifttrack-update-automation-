@@ -12,7 +12,8 @@ from app.core.config import Settings, get_settings
 from app.core.security import fingerprint
 from app.repositories.account_repository import AccountRepository
 from app.repositories.settings_repository import SettingsRepository
-from app.utils.validators import validate_window
+from app.utils.helpers import local_today
+from app.utils.validators import validate_window, window_minutes
 
 K_AUTOMATION_ENABLED = "automation_enabled"
 K_AI_CONSENT = "ai_consent"
@@ -28,6 +29,9 @@ K_FALLBACK_TEXT = "fallback_update_text"
 K_SATURDAY_WEEKS = "tracker_saturday_weeks"   # which Saturdays of the month are working (1..5)
 K_DAY_OVERRIDES = "tracker_day_overrides"     # {"YYYY-MM-DD": {"start": bool, "end": bool}}
 K_UPDATE_POOL = "update_pool"                 # your own update texts; one is picked at random per day
+K_BREAK_ENABLED = "tracker_break_enabled"     # pause the tracker for a daily break (API mode)
+K_BREAK_WINDOW = "tracker_break_window"       # the break starts at a random moment in this window
+K_BREAK_MINUTES = "tracker_break_minutes"     # how long the tracker stays paused
 # written by the scheduler / automation (read-only for the API)
 K_SCHEDULER_STATE = "scheduler_state"
 K_TRACKER_PLAN = "tracker_plan"
@@ -40,6 +44,9 @@ K_PROJECTS = "shifttrack_projects"  # projects synced from ShiftTrack: {synced_a
 # browser field mapping). Keep in sync with migrations/versions/0002_accounts.py.
 ACCOUNT_KEYS = {
     K_AUTOMATION_ENABLED,
+    K_BREAK_ENABLED,
+    K_BREAK_WINDOW,
+    K_BREAK_MINUTES,
     K_DEFAULT_FORM_VALUES,
     K_START_WINDOW,
     K_END_WINDOW,
@@ -59,6 +66,9 @@ ACCOUNT_KEYS = {
 
 EDITABLE_KEYS = {
     K_AUTOMATION_ENABLED,
+    K_BREAK_ENABLED,
+    K_BREAK_WINDOW,
+    K_BREAK_MINUTES,
     K_AI_CONSENT,
     K_FIELD_MAPPING,
     K_MAPPING_VERIFIED,
@@ -77,6 +87,9 @@ EDITABLE_KEYS = {
 
 DEFAULT_WORK_DAYS = [1, 2, 3, 4, 5]  # ISO weekdays, Monday = 1
 DEFAULT_SATURDAY_WEEKS = [2, 4]     # 2nd and 4th Saturday of the month are working days
+BREAK_MINUTES_RANGE = (25, 60)      # a break of 25 min or more counts as "break taken"
+BREAK_CREDIT_MINUTES = 30           # with a break, 8h tracked is enough (default 8h30m - 30m)
+BREAK_TAKEN_STATUSES = {"on_break", "done"}
 
 
 class _ScopedRepo:
@@ -187,6 +200,36 @@ class SettingsService:
         v = self.repo.get(K_MIN_MINUTES)
         return int(v) if v is not None else self.cfg.tracker_min_work_minutes
 
+    def break_setting(self) -> bool:
+        """The dashboard switch for the daily break, as saved."""
+        return bool(self.repo.get(K_BREAK_ENABLED, False))
+
+    def break_enabled(self) -> bool:
+        """Break automation is active: switched on, and in API mode (only the API can pause the tracker)."""
+        return self.break_setting() and self.api_mode()
+
+    def break_window(self) -> str:
+        return self.repo.get(K_BREAK_WINDOW) or self.cfg.tracker_break_window
+
+    def break_minutes(self) -> int:
+        v = self.repo.get(K_BREAK_MINUTES)
+        return int(v) if v is not None else self.cfg.tracker_break_minutes
+
+    def break_taken_today(self, today: date) -> bool:
+        plan = self.tracker_plan()
+        return plan.get("date") == today.isoformat() and plan.get("break_status") in BREAK_TAKEN_STATUSES
+
+    def required_work_minutes(self, today: date | None = None) -> int:
+        """Tracked time needed before the session may end today.
+
+        No break: the configured minimum (default 8h30m). With break automation on and today's break
+        taken (25-60 min, not tracked by ShiftTrack): 30 minutes less, i.e. 8h by default.
+        """
+        base = self.min_work_minutes()
+        if self.break_enabled() and self.break_taken_today(today or local_today()):
+            return max(0, base - BREAK_CREDIT_MINUTES)
+        return base
+
     def work_days(self) -> list[int]:
         return list(self.repo.get(K_WORK_DAYS) or DEFAULT_WORK_DAYS)
 
@@ -259,6 +302,17 @@ class SettingsService:
             if not 0 <= v <= 16 * 60:
                 raise ValueError("Minimum work time must be between 0 and 960 minutes")
             changes[K_MIN_MINUTES] = v
+        if K_BREAK_WINDOW in changes:
+            changes[K_BREAK_WINDOW] = validate_window(str(changes[K_BREAK_WINDOW]))
+        if K_BREAK_MINUTES in changes:
+            v = int(changes[K_BREAK_MINUTES])
+            lo, hi = BREAK_MINUTES_RANGE
+            if not lo <= v <= hi:
+                raise ValueError(f"Break length must be between {lo} and {hi} minutes")
+            changes[K_BREAK_MINUTES] = v
+        if K_BREAK_ENABLED in changes:
+            changes[K_BREAK_ENABLED] = bool(changes[K_BREAK_ENABLED])
+        self._check_break_fits(changes)
         if K_WORK_DAYS in changes:
             days = sorted({int(d) for d in changes[K_WORK_DAYS]})
             if any(d < 1 or d > 7 for d in days):
@@ -303,6 +357,20 @@ class SettingsService:
             changes[K_DEFAULT_FORM_VALUES] = {str(k): str(v) for k, v in vals.items()}
         for k, v in changes.items():
             self.repo.set(k, v)
+
+    def _check_break_fits(self, changes: dict[str, Any]) -> None:
+        """With the break on, it must start after the start window and end before the end window."""
+        get = lambda k, cur: changes[k] if k in changes else cur()  # noqa: E731
+        if not get(K_BREAK_ENABLED, self.break_setting):
+            return
+        start_end = window_minutes(get(K_START_WINDOW, self.start_window))[1]
+        end_start = window_minutes(get(K_END_WINDOW, self.end_window))[0]
+        b_start, b_end = window_minutes(get(K_BREAK_WINDOW, self.break_window))
+        minutes = int(get(K_BREAK_MINUTES, self.break_minutes))
+        if b_start <= start_end:
+            raise ValueError("The break window must start after the tracker start window")
+        if b_end + minutes > end_start:
+            raise ValueError("The break (window end + break length) must be over before the end window starts")
 
     def set_scheduler_state(self, state: dict) -> None:
         self.repo.set(K_SCHEDULER_STATE, state)

@@ -139,6 +139,11 @@ class BrowserBackend:
     def start_tracker(self) -> dict:
         return self.st.start_tracker(self.sess.page, self.defaults)
 
+    def pause_tracker(self) -> dict:
+        raise ConfigurationError("Pausing for a break works in API mode only (Settings -> ShiftTrack connection mode)")
+
+    resume_tracker = pause_tracker
+
     def prepare(self, data: UpdateData) -> dict[str, Any]:
         return self.st.prepare_form(self.sess.page, data, self.defaults)
 
@@ -185,6 +190,12 @@ class ApiBackend:
             reason=str(self.defaults.get("non_billable_reason") or ""),
             project_id=str(self.defaults.get("project_id") or ""),
         )
+
+    def pause_tracker(self) -> dict:
+        return self.client.pause()
+
+    def resume_tracker(self) -> dict:
+        return self.client.resume()
 
     def prepare(self, data: UpdateData) -> dict[str, Any]:
         """Dry run: resolve + validate the values and build the exact request. Nothing is sent."""

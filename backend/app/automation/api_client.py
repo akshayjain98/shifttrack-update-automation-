@@ -6,6 +6,9 @@ Endpoints (from the ShiftTrack frontend bundle; base = SHIFTTRACK_URL):
   GET  /v2/work-update/web-tracker           live tracker state
   POST /v2/work-update/web-tracker           start   {workType, project, type, nonBillableReason}
   POST /v2/work-update/web-tracker-update    end session + work update {update, clientChat, hours}
+  POST /v2/work-update/web-tracker/status    pause / resume (a toggle; body {}), query
+                                             ?trackerId=<trackerData._id>&workUpdateId=<data._id>.
+                                             Paused = isPaused true, status "BREAK"; break time is not tracked.
 Every call sends ``Authorization: Bearer <token>``; tracker calls also send ``x-api-key``.
 
 Pure HTTP, no database access. AutomationService owns persistence, locking and status transitions.
@@ -25,6 +28,7 @@ from app.automation.errors import (
     ConfigurationError,
     FormValidationError,
     ManualInterventionRequired,
+    TrackerNotRunning,
 )
 from app.automation.credentials import AccountCredentials
 from app.automation.session_manager import SessionManager
@@ -40,6 +44,7 @@ PROJECTS_PATH = "v2/project/employee/{employee_id}"
 STATUS_PATH = "v2/work-update/web-tracker"
 START_PATH = "v2/work-update/web-tracker"
 END_PATH = "v2/work-update/web-tracker-update"
+PAUSE_PATH = "v2/work-update/web-tracker/status"   # the web app's Pause and Resume buttons both call this
 
 FINISHED_STATUSES = {"COMPLETED", "PARTIAL-DAY"}
 # What the ShiftTrack web app sends when a non-billable-only user leaves the reason empty.
@@ -266,6 +271,34 @@ class ShiftTrackApiClient:
             raise AutomationError("ShiftTrack answered OK but the tracker is not running")
         self.step(f"Tracker started (status {after.status})")
         return after.as_dict()
+
+    def _toggle_pause(self, *, want_paused: bool) -> dict:
+        """Pause or resume exactly like the web app's buttons, then confirm from the live status."""
+        state = self.tracker_state()
+        if not state.is_running:
+            raise TrackerNotRunning(f"The ShiftTrack tracker is not running (status {state.status})")
+        if state.is_paused == want_paused:
+            raise FormValidationError("The tracker is already " + ("paused" if want_paused else "running (not paused)"))
+        tracker_id = str((self.last_status.get("trackerData") or {}).get("_id") or "")
+        work_update_id = str(self.last_status.get("_id") or "")
+        if not tracker_id or not work_update_id:
+            raise AutomationError("ShiftTrack did not return the tracker ids needed to pause/resume")
+        r = self._request("POST", PAUSE_PATH, tracker=True, json={},
+                          params={"trackerId": tracker_id, "workUpdateId": work_update_id})
+        what = "pause" if want_paused else "resume"
+        if not r.is_success or _json(r).get("success") is False:
+            raise AutomationError(f"ShiftTrack rejected the {what} (HTTP {r.status_code}: {_message(r)})")
+        after = self.tracker_state()
+        if after.is_paused != want_paused:
+            raise AutomationError(f"ShiftTrack answered OK but the tracker did not {what} (status {after.status})")
+        self.step(f"Tracker {'paused for a break' if want_paused else 'resumed'} (status {after.status})")
+        return after.as_dict()
+
+    def pause(self) -> dict:
+        return self._toggle_pause(want_paused=True)
+
+    def resume(self) -> dict:
+        return self._toggle_pause(want_paused=False)
 
     def end_payload(self, values: dict[str, Any]) -> tuple[dict, dict | None]:
         """(body, query) for the End Session request, from the resolved mapping values."""

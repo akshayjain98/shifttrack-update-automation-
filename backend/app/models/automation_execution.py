@@ -20,6 +20,8 @@ class ExecutionType(str, enum.Enum):
     scheduled = "scheduled"  # scheduler-triggered end-of-day pipeline (update + End Session)
     tracker_start = "tracker_start"  # start the ShiftTrack Time Tracker
     tracker_check = "tracker_check"  # read-only: live tracker state
+    tracker_pause = "tracker_pause"  # pause the tracker for a break
+    tracker_resume = "tracker_resume"  # resume after a break
 
 
 class ExecutionStatus(str, enum.Enum):

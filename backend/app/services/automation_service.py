@@ -332,6 +332,8 @@ class AutomationService:
             self._cache_tracker_state(ctx, after)
             self._shot(ctx, be, "tracker-started")
             return JobResult(ExecutionStatus.success, None, {"tracker": after})
+        if ex_type in (ExecutionType.tracker_pause, ExecutionType.tracker_resume):
+            return self._toggle_break(ctx, be, pause=ex_type == ExecutionType.tracker_pause)
         if ex_type == ExecutionType.fill:
             assert update_id
             return self._fill_preview(ctx, be, update_id)
@@ -339,6 +341,22 @@ class AutomationService:
             assert update_id
             return self._submit(ctx, be, update_id)
         raise ValueError(f"Unsupported execution type {ex_type}")
+
+    def _toggle_break(self, ctx: JobContext, be, *, pause: bool) -> JobResult:  # noqa: ANN001
+        """Pause the tracker for a break, or resume it. Skipped (not failed) when there is nothing to do."""
+        self._login(ctx, be)
+        state = self._read_tracker(ctx, be)
+        if not state.is_running:
+            ctx.step(f"Tracker is not running (status {state.status}) - nothing to {'pause' if pause else 'resume'}")
+            return JobResult(ExecutionStatus.skipped, f"The tracker is not running (status {state.status})",
+                             {"tracker": state.as_dict()})
+        if state.is_paused == pause:
+            msg = "The tracker is already paused" if pause else "The tracker is not paused"
+            ctx.step(msg + " - nothing to do")
+            return JobResult(ExecutionStatus.skipped, msg, {"tracker": state.as_dict()})
+        after = be.pause_tracker() if pause else be.resume_tracker()
+        self._cache_tracker_state(ctx, after)
+        return JobResult(ExecutionStatus.success, None, {"tracker": after})
 
     @staticmethod
     def _sync_projects(ctx: JobContext, be) -> None:  # noqa: ANN001
@@ -359,7 +377,7 @@ class AutomationService:
         if not state.is_running:
             raise TrackerNotRunning(f"The ShiftTrack tracker is not running (status {state.status}); there is no session to end")
         with db_session() as db:
-            need = self._settings(db, ctx.account_id).min_work_minutes()
+            need = self._settings(db, ctx.account_id).required_work_minutes()
         if enforce_minimum and state.tracked_minutes < need:
             remaining = need - state.tracked_minutes
             raise MinimumTimeNotReached(

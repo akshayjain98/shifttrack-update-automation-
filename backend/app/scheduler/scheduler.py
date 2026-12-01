@@ -7,6 +7,10 @@ overrides (start only, end only, both, none) set on the dashboard's Calendar pag
 
 * **start** - a random moment inside the start window (default 09:50-10:00 IST): Start Tracker
   (skipped if the tracker is already running).
+* **break** - optional (Settings -> Break, API mode): pause the tracker at a random moment inside the
+  break window (default 13:30-13:45) and resume it after the break length (25-60 min, default 30).
+  Break time is not tracked, and with the break taken 8h tracked is enough instead of 8h30m.
+  The resume is retried until it works: the tracker is never left paused.
 * **end**   - a random moment inside the end window (default 18:00-18:30 IST): write the daily
   update and End Session - but only once ShiftTrack shows at least the minimum work time
   (default 8h30m). If not yet reached, the end is re-planned for the moment it will be, plus a
@@ -44,9 +48,12 @@ from app.utils.validators import window_minutes
 
 log = logging.getLogger("scheduler")
 START_JOB, END_JOB = "tracker-start", "tracker-end"   # job ids are "<prefix>:<account id>"
+BREAK_JOB, RESUME_JOB = "tracker-break", "tracker-resume"
 MAX_WORKERS = 20                                       # parallel jobs across accounts (API mode)
 START_GRACE = timedelta(minutes=45)   # a missed start (e.g. restart) is still run within this delay
 END_CUTOFF = time(23, 30)             # stop retrying the end after this local time
+BREAK_GRACE = timedelta(minutes=5)    # a missed break start (e.g. restart) is still taken within this delay
+BREAK_RETRIES = 5                     # pause attempts when another job of the account is running
 
 
 def random_in_window(day: date, window: str, tz, rng: random.Random) -> datetime:  # noqa: ANN001
@@ -55,7 +62,23 @@ def random_in_window(day: date, window: str, tz, rng: random.Random) -> datetime
     return datetime.combine(day, time(0), tzinfo=tz) + timedelta(seconds=seconds)
 
 
-def new_plan(day: date, start_window: str, end_window: str, tz, rng: random.Random | None = None) -> dict:  # noqa: ANN001
+def break_key(brk: dict | None) -> str | None:
+    """What the break part of a plan was rolled from ({"window", "minutes"}, None = no break)."""
+    return f"{brk['window']}/{brk['minutes']}m" if brk else None
+
+
+def break_fields(day: date, brk: dict | None, tz, rng: random.Random) -> dict:  # noqa: ANN001
+    """Break start (random in the window) and resume (start + length + 0-90 s) for a day."""
+    if not brk:
+        return {"break_at": None, "resume_at": None, "break_minutes": 0, "break_status": "off"}
+    at = random_in_window(day, brk["window"], tz, rng)
+    resume = at + timedelta(minutes=int(brk["minutes"]), seconds=rng.randint(0, 90))
+    return {"break_at": at.isoformat(), "resume_at": resume.isoformat(), "break_minutes": int(brk["minutes"]),
+            "break_status": "pending"}
+
+
+def new_plan(day: date, start_window: str, end_window: str, tz, rng: random.Random | None = None,  # noqa: ANN001
+             brk: dict | None = None) -> dict:
     rng = rng or random.SystemRandom()
     return {
         "date": day.isoformat(),
@@ -64,7 +87,8 @@ def new_plan(day: date, start_window: str, end_window: str, tz, rng: random.Rand
         "start_status": "pending",
         "end_status": "pending",
         "end_attempts": 0,
-        "windows": {"start": start_window, "end": end_window},
+        **break_fields(day, brk, tz, rng),
+        "windows": {"start": start_window, "end": end_window, "break": break_key(brk)},
         "notes": [],
     }
 
@@ -81,6 +105,8 @@ class AccountPlanner:
         self.account_id = account_id
         self.start_job = job_id(START_JOB, account_id)
         self.end_job = job_id(END_JOB, account_id)
+        self.break_job = job_id(BREAK_JOB, account_id)
+        self.resume_job = job_id(RESUME_JOB, account_id)
         self._lock = threading.RLock()
         self._busy: set[str] = set()  # jobs currently executing (never re-scheduled while running)
 
@@ -106,6 +132,7 @@ class AccountPlanner:
                 "enabled": s.automation_enabled(),
                 "start_window": s.start_window(),
                 "end_window": s.end_window(),
+                "break": {"window": s.break_window(), "minutes": s.break_minutes()} if s.break_enabled() else None,
                 "day": s.day_plan(self.now().date()),
             }
             return conf, s.tracker_plan()
@@ -116,7 +143,7 @@ class AccountPlanner:
             db.commit()
 
     def remove_jobs(self) -> None:
-        for jid in (self.start_job, self.end_job):
+        for jid in (self.start_job, self.end_job, self.break_job, self.resume_job):
             if jid not in self._busy and self.scheduler.get_job(jid):
                 self.scheduler.remove_job(jid)
 
@@ -125,19 +152,22 @@ class AccountPlanner:
         with self._lock:
             conf, plan = self._load()
             today = self.now().date()
-            windows = {"start": conf["start_window"], "end": conf["end_window"]}
+            windows = {"start": conf["start_window"], "end": conf["end_window"], "break": break_key(conf["break"])}
             if plan.get("date") != today.isoformat():
-                plan = new_plan(today, conf["start_window"], conf["end_window"], self.tz)
+                plan = new_plan(today, conf["start_window"], conf["end_window"], self.tz, brk=conf["break"])
                 self._save_plan(plan)
                 log.info("[%s] Planned %s: start %s, end %s", self.label, plan["date"], plan["start_at"][11:19],
                          plan["end_at"][11:19])
             elif plan.get("windows") != windows:
                 # Windows edited today: re-roll only what has not happened yet.
-                fresh = new_plan(today, conf["start_window"], conf["end_window"], self.tz)
+                fresh = new_plan(today, conf["start_window"], conf["end_window"], self.tz, brk=conf["break"])
                 if plan.get("start_status") == "pending":
                     plan["start_at"] = fresh["start_at"]
                 if plan.get("end_status") == "pending" and not plan.get("end_attempts"):
                     plan["end_at"] = fresh["end_at"]
+                if plan.get("break_status") in (None, "pending", "off"):
+                    # Break switched on/off or edited before it started. A running break keeps its resume.
+                    plan.update({k: fresh[k] for k in ("break_at", "resume_at", "break_minutes", "break_status")})
                 plan["windows"] = windows
                 self._save_plan(plan)
             day = conf["day"]
@@ -146,7 +176,8 @@ class AccountPlanner:
             if active:
                 if day["end"] and not plan.get("update_prepared"):
                     self._prepare_update(plan, today)
-                self._schedule(plan, start=day["start"], end=day["end"])
+                self._schedule(plan, start=day["start"], end=day["end"], brk=conf["break"] is not None)
+            self._schedule_resume(plan)  # even when switched off meanwhile: never leave our break paused
             self._publish(plan, conf)
             return plan
 
@@ -168,7 +199,7 @@ class AccountPlanner:
         plan["update_prepared"] = upd is not None
         self._save_plan(plan)
 
-    def _schedule(self, plan: dict, *, start: bool = True, end: bool = True) -> None:
+    def _schedule(self, plan: dict, *, start: bool = True, end: bool = True, brk: bool = False) -> None:
         now = self.now()
         start_at = datetime.fromisoformat(plan["start_at"])
         end_at = datetime.fromisoformat(plan["end_at"])
@@ -180,8 +211,20 @@ class AccountPlanner:
             else:
                 plan["start_status"] = "missed"
                 self._save_plan(plan)
+        if brk and plan.get("break_status") == "pending" and plan.get("break_at") and self.break_job not in self._busy:
+            break_at = datetime.fromisoformat(plan["break_at"])
+            if break_at > now:
+                self.scheduler.add_job(self.run_break, DateTrigger(break_at), id=self.break_job)
+            elif now - break_at <= BREAK_GRACE:
+                self.scheduler.add_job(self.run_break, DateTrigger(now + timedelta(seconds=5)), id=self.break_job)
+            else:
+                plan["break_status"] = "missed"
+                self._save_plan(plan)
         if end and plan["end_status"] == "pending" and self.end_job not in self._busy:
             when = end_at if end_at > now else now + timedelta(seconds=10)
+            if plan.get("break_status") in ("pending", "on_break") and plan.get("resume_at"):
+                # Never end the session before today's break is over.
+                when = max(when, datetime.fromisoformat(plan["resume_at"]) + timedelta(minutes=1))
             cutoff = datetime.combine(date.fromisoformat(plan["date"]), END_CUTOFF, tzinfo=self.tz)
             if when > cutoff:
                 plan["end_status"] = "gave_up"
@@ -191,11 +234,19 @@ class AccountPlanner:
             else:
                 self.scheduler.add_job(self.run_end, DateTrigger(when), id=self.end_job)
 
+    def _schedule_resume(self, plan: dict) -> None:
+        if plan.get("break_status") != "on_break" or self.resume_job in self._busy:
+            return
+        now = self.now()
+        resume_at = datetime.fromisoformat(plan["resume_at"])
+        when = resume_at if resume_at > now else now + timedelta(seconds=5)
+        self.scheduler.add_job(self.run_resume, DateTrigger(when), id=self.resume_job)
+
     def _publish(self, plan: dict, conf: dict) -> None:
         with db_session() as db:
             s = self._settings(db)
             state = s.scheduler_state()
-            jobs_ = (self.scheduler.get_job(self.start_job), self.scheduler.get_job(self.end_job))
+            jobs_ = [self.scheduler.get_job(j) for j in (self.start_job, self.end_job, self.break_job, self.resume_job)]
             next_runs = [j.trigger.run_date.isoformat() for j in jobs_ if j]
             s.set_scheduler_state({
                 **{k: v for k, v in state.items() if k == "last_run"},
@@ -241,6 +292,78 @@ class AccountPlanner:
             plan["start_execution_id"] = str(ex.id) if ex else None
             self._save_plan(plan)
             self._busy.discard(self.start_job)
+        self.sync()
+
+    def run_break(self) -> None:
+        self._busy.add(self.break_job)
+        try:
+            ex = jobs.pause_tracker_job(self.worker.svc, account_id=self.account_id)
+        except Exception:  # noqa: BLE001
+            log.exception("[%s] Scheduled job crashed", self.label)
+            ex = None
+        self._record("break", ex)
+        with self._lock:
+            _, plan = self._load()
+            now = self.now()
+            plan["break_execution_id"] = str(ex.id) if ex else None
+            if ex is None:
+                plan["break_attempts"] = int(plan.get("break_attempts", 0)) + 1
+                if plan["break_attempts"] < BREAK_RETRIES:
+                    plan["break_at"] = (now + timedelta(minutes=1)).isoformat()  # another job was running
+                else:
+                    plan["break_status"] = "failed"
+                    plan.setdefault("notes", []).append(f"{now:%H:%M} Break not taken: the account stayed busy.")
+            elif ex.execution_status == ExecutionStatus.success:
+                plan["break_status"] = "on_break"
+                plan["break_started_at"] = now.isoformat()
+                # A late pause still gets the full break length.
+                earliest = now + timedelta(minutes=int(plan.get("break_minutes") or 0))
+                if datetime.fromisoformat(plan["resume_at"]) < earliest:
+                    plan["resume_at"] = (earliest + timedelta(seconds=random.SystemRandom().randint(0, 90))).isoformat()
+                plan.setdefault("notes", []).append(
+                    f"{now:%H:%M} Tracker paused for a {plan.get('break_minutes')} min break; resuming at "
+                    f"{datetime.fromisoformat(plan['resume_at']):%H:%M}.")
+            elif ex.execution_status == ExecutionStatus.skipped:
+                plan["break_status"] = "skipped"
+                plan.setdefault("notes", []).append(f"{now:%H:%M} Break skipped: {ex.error_message}")
+            else:
+                plan["break_status"] = "failed"
+                plan.setdefault("notes", []).append(f"{now:%H:%M} Break failed: {ex.error_message}")
+            self._save_plan(plan)
+            self._busy.discard(self.break_job)
+        self.sync()
+
+    def run_resume(self) -> None:
+        self._busy.add(self.resume_job)
+        try:
+            ex = jobs.resume_tracker_job(self.worker.svc, account_id=self.account_id)
+        except Exception:  # noqa: BLE001
+            log.exception("[%s] Scheduled job crashed", self.label)
+            ex = None
+        self._record("resume", ex)
+        with self._lock:
+            _, plan = self._load()
+            now = self.now()
+            plan["resume_execution_id"] = str(ex.id) if ex else None
+            ok = ex is not None and ex.execution_status in (ExecutionStatus.success, ExecutionStatus.skipped)
+            if ok:
+                plan["break_status"] = "done"
+                plan["break_ended_at"] = now.isoformat()
+                if ex.execution_status == ExecutionStatus.skipped:
+                    plan.setdefault("notes", []).append(f"{now:%H:%M} Resume not needed: {ex.error_message}")
+            else:
+                plan["resume_attempts"] = int(plan.get("resume_attempts", 0)) + 1
+                cutoff = datetime.combine(date.fromisoformat(plan["date"]), END_CUTOFF, tzinfo=self.tz)
+                if now + timedelta(minutes=2) > cutoff:
+                    plan["break_status"] = "resume_failed"
+                    plan.setdefault("notes", []).append(f"{now:%H:%M} Could not resume the tracker; resume it in ShiftTrack.")
+                else:
+                    plan["resume_at"] = (now + timedelta(minutes=2)).isoformat()  # keep trying: never stay paused
+                    if plan["resume_attempts"] <= 3:
+                        why = ex.error_message if ex else "another job was running"
+                        plan.setdefault("notes", []).append(f"{now:%H:%M} Resume failed ({why}); retrying every 2 min.")
+            self._save_plan(plan)
+            self._busy.discard(self.resume_job)
         self.sync()
 
     def run_end(self) -> None:
@@ -339,6 +462,12 @@ class SchedulerWorker:
 
     def run_end(self, account_id: uuid.UUID | None = None) -> None:
         self.planner(account_id).run_end()
+
+    def run_break(self, account_id: uuid.UUID | None = None) -> None:
+        self.planner(account_id).run_break()
+
+    def run_resume(self, account_id: uuid.UUID | None = None) -> None:
+        self.planner(account_id).run_resume()
 
     # ------------------------------------------------------------------ main
     def run(self) -> None:

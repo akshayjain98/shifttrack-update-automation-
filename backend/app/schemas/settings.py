@@ -15,6 +15,9 @@ class SettingsOut(BaseModel):
     tracker_start_window: str
     tracker_end_window: str
     tracker_min_work_minutes: int
+    tracker_break_enabled: bool = False
+    tracker_break_window: str = ""
+    tracker_break_minutes: int = 30
     tracker_work_days: list[int]
     tracker_saturday_weeks: list[int]
     tracker_skip_dates: list[str]
@@ -47,6 +50,9 @@ class SettingsUpdate(BaseModel):
     tracker_start_window: str | None = Field(default=None, max_length=20)
     tracker_end_window: str | None = Field(default=None, max_length=20)
     tracker_min_work_minutes: int | None = None
+    tracker_break_enabled: bool | None = None
+    tracker_break_window: str | None = Field(default=None, max_length=20)
+    tracker_break_minutes: int | None = None
     tracker_work_days: list[int] | None = None
     tracker_saturday_weeks: list[int] | None = None
     tracker_skip_dates: list[str] | None = Field(default=None, max_length=400)

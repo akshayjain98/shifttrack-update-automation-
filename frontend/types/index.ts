@@ -15,7 +15,7 @@ export type ExecutionStatus =
   | "manual_intervention_required"
   | "skipped";
 
-export type ExecutionType = "login" | "inspect" | "fill" | "submit" | "run" | "scheduled" | "tracker_start" | "tracker_check";
+export type ExecutionType = "login" | "inspect" | "fill" | "submit" | "run" | "scheduled" | "tracker_start" | "tracker_check" | "tracker_pause" | "tracker_resume";
 
 export interface DailyUpdate {
   id: string;
@@ -81,7 +81,11 @@ export interface AutomationStatus {
   workday_today: boolean;
   start_window: string;
   end_window: string;
-  min_work_minutes: number;
+  min_work_minutes: number; // required today: 8h with today's break taken, else the configured minimum
+  base_min_work_minutes: number;
+  break_enabled: boolean;
+  break_window: string;
+  break_minutes: number;
   timezone: string;
   tracker: Partial<TrackerState>;
   plan: Partial<TrackerPlan>;
@@ -108,6 +112,10 @@ export interface TrackerPlan {
   start_status: string;
   end_status: string;
   end_attempts: number;
+  break_at?: string | null;
+  resume_at?: string | null;
+  break_minutes?: number;
+  break_status?: string; // off | pending | on_break | done | skipped | missed | failed | resume_failed
   notes: string[];
   start_execution_id?: string | null;
   end_execution_id?: string | null;
@@ -121,6 +129,9 @@ export interface AppSettings {
   tracker_start_window: string;
   tracker_end_window: string;
   tracker_min_work_minutes: number;
+  tracker_break_enabled: boolean;
+  tracker_break_window: string;
+  tracker_break_minutes: number;
   tracker_work_days: number[];
   tracker_skip_dates: string[];
   fallback_update_text: string;

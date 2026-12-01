@@ -6,6 +6,9 @@ A self-hosted tool that runs your [ShiftTrack](https://shifttrack.in/) day:
 * turns your rough notes into a clean **work update**
 * **ends the session** (submits the work update) at a random moment between **18:00 and 18:30 IST**, but
   **never before 8h 30m is tracked**. If it isn't reached yet, the end waits until it is.
+* optionally **pauses the tracker for a daily break** (API mode): at a random moment in the break window
+  (default 13:30-13:45) for 25-60 minutes (default 30). Break time is not tracked, and with the break
+  taken **8h tracked is enough** instead of 8h 30m.
 
 Success is reported only when ShiftTrack confirms it.
 
@@ -35,6 +38,10 @@ Success is reported only when ShiftTrack confirms it.
   drawer, click **■ Stop**, and the **End Session** form appears: "Work Update (min 50 chars)" and
   "Client Chat", plus "Billable Hours" for billable sessions. **Submit sends the update and ends the
   tracker session (clock-out)**. API: `POST /v2/work-update/web-tracker-update`.
+* **Pause / Resume (break):** both buttons call the same toggle,
+  `POST /v2/work-update/web-tracker/status?trackerId=<trackerData._id>&workUpdateId=<_id>` with `{}`.
+  While paused ShiftTrack shows `isPaused: true`, status `BREAK`, and the break is not counted as worked
+  time. The Stop button is disabled while paused, so the automation never ends a session during its break.
 * **Start:** in the same drawer, click **▶**, pick the project, choose Billable or Non-Billable (with a
   "Reason for Non-Billable" if ShiftTrack asks), then click **Start Tracker**.
   API: `POST /v2/work-update/web-tracker`.
@@ -59,6 +66,24 @@ Pick the mode in **Settings → ShiftTrack connection mode**; it applies from th
 * **`browser`:** the original Playwright flow driven by the field mapping, with screenshots. Use it as
   a fallback if ShiftTrack changes its API.
 
+### Daily break (API mode)
+
+**Settings → Tracker → Break** (per account): switch it on, set the window the break starts in and its
+length (25-60 min; 25-30 is typical).
+
+| Break | Tracked time needed before End Session |
+|---|---|
+| off | the configured minimum (default **8h 30m**) |
+| on, and today's break was taken (25 or 30 min, …) | the minimum minus 30 min (default **8h**) |
+
+* The break must start after the start window and be over (window end + length) before the end window.
+* If the pause fails or is skipped (tracker not running, already paused), no break is counted and the
+  full 8h 30m applies. A late pause (e.g. after a restart, within 5 min) still gets the full break length.
+* The resume is retried every 2 minutes until it works, even if the break or the automation is switched
+  off meanwhile, and the end is never planned before the break is over.
+* The dashboard shows today's break and has **Pause (break)** / **Resume** buttons for a manual break.
+* Browser mode cannot pause: the break stays inactive there and 8h 30m applies.
+
 ### Multiple ShiftTrack accounts
 
 One dashboard login (the admin) can run the automation for **several ShiftTrack accounts**,
@@ -70,7 +95,7 @@ for example a few colleagues. This works in **API mode only**:
 * **The Account selector in the header** (shown in API mode once there are two or more accounts) picks which
   account the dashboard shows and changes: its tracker, calendar, update list, windows, minimum hours,
   project defaults, updates and history. The dashboard also has an **All accounts today** overview.
-* **Per account:** automation on/off, start/end windows, minimum work time, work days, Saturdays, calendar
+* **Per account:** automation on/off, start/end windows, minimum work time, daily break, work days, Saturdays, calendar
   overrides, update list, fallback text, default form values (project), today's plan, API verification.
   **Global:** connection mode, AI consent and the browser field mapping.
 * **Scheduler:** every active account gets its own random start/end moments and jobs. Jobs of different
@@ -282,7 +307,7 @@ POST /api/v1/updates              GET  /api/v1/updates[?status=&limit=&offset=]
 GET  /api/v1/updates/today        GET|PUT|DELETE /api/v1/updates/{id}
 POST /api/v1/updates/generate     POST /api/v1/updates/{id}/approve | /revoke-approval
 POST /api/v1/automation/login | /inspect-form | /fill | /run | /clear-session
-POST /api/v1/automation/tracker/check | /tracker/start | /tracker/skip-today {"skip": bool}
+POST /api/v1/automation/tracker/check | /tracker/start | /tracker/pause | /tracker/resume | /tracker/skip-today {"skip": bool}
 GET  /api/v1/calendar?month=YYYY-MM     PUT /api/v1/calendar/{YYYY-MM-DD} {"start"?: bool, "end"?: bool, "reset"?: bool}
 POST /api/v1/automation/submit/{update_id}
 POST /api/v1/automation/verify/{update_id}   {"submitted": true|false}

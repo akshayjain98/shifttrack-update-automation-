@@ -86,6 +86,22 @@ def tracker_start(bg: BackgroundTasks, db: Session = Depends(get_db), account_id
     return _start(bg, svc, ex.id, "Starting the ShiftTrack tracker")
 
 
+@router.post("/tracker/pause", response_model=JobStarted, status_code=202)
+def tracker_pause(bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
+    """Pause the ShiftTrack tracker now (a break; API mode only). Break time is not tracked."""
+    svc = AutomationService()
+    ex = svc.begin(db, ExecutionType.tracker_pause, account_id=account_id)
+    return _start(bg, svc, ex.id, "Pausing the ShiftTrack tracker for a break")
+
+
+@router.post("/tracker/resume", response_model=JobStarted, status_code=202)
+def tracker_resume(bg: BackgroundTasks, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> JobStarted:
+    """Resume the paused ShiftTrack tracker now."""
+    svc = AutomationService()
+    ex = svc.begin(db, ExecutionType.tracker_resume, account_id=account_id)
+    return _start(bg, svc, ex.id, "Resuming the ShiftTrack tracker")
+
+
 @router.post("/tracker/skip-today")
 def skip_today(body: SkipTodayRequest, db: Session = Depends(get_db), account_id: uuid.UUID | None = Depends(current_account)) -> dict:
     """Leave / holiday: no automatic start or end today."""
@@ -165,7 +181,11 @@ def automation_status(db: Session = Depends(get_db), account_id: uuid.UUID | Non
         workday_today=settings.is_workday(local_today()),
         start_window=settings.start_window(),
         end_window=settings.end_window(),
-        min_work_minutes=settings.min_work_minutes(),
+        min_work_minutes=settings.required_work_minutes(),
+        base_min_work_minutes=settings.min_work_minutes(),
+        break_enabled=settings.break_enabled(),
+        break_window=settings.break_window(),
+        break_minutes=settings.break_minutes(),
         timezone=cfg.app_timezone,
         tracker=settings.tracker_state(),
         plan=plan,

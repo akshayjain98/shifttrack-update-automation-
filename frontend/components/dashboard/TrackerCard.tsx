@@ -8,7 +8,7 @@ import { useToast } from "@/components/common/Toast";
 import { Alert, Button, Card, ConfirmDialog, StatusBadge } from "@/components/common/ui";
 import { useJob } from "@/hooks/useJob";
 import { api } from "@/services/api";
-import type { AutomationStatus, DailyUpdate, Execution } from "@/types";
+import type { AutomationStatus, DailyUpdate, Execution, ExecutionType } from "@/types";
 
 const hm = (min: number) => `${Math.floor(min / 60)}h ${String(Math.max(0, Math.floor(min % 60))).padStart(2, "0")}m`;
 const time = (iso: string | null | undefined, tz: string) =>
@@ -18,6 +18,13 @@ const PLAN_LABEL: Record<string, string> = {
   pending: "planned", success: "started", skipped_already_running: "already running", missed: "missed (too late)",
   failed: "failed", done: "ended", gave_up: "not ended (minimum not reachable)", skipped: "skipped",
   manual_intervention_required: "needs you",
+};
+const JOB_DONE: Partial<Record<ExecutionType, string>> = {
+  tracker_start: "Tracker started", tracker_pause: "Tracker paused for a break", tracker_resume: "Tracker resumed",
+};
+const BREAK_LABEL: Record<string, string> = {
+  pending: "planned", on_break: "on break now", done: "taken", skipped: "skipped", missed: "missed (too late)",
+  failed: "failed", resume_failed: "could not resume - resume in ShiftTrack",
 };
 
 export function TrackerCard({ status, today, onChanged }: { status: AutomationStatus | null; today: DailyUpdate | null; onChanged: () => void }) {
@@ -30,7 +37,7 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
   }, []);
   const job = useJob((ex: Execution) => {
     onChanged();
-    if (ex.execution_status === "success") toast.success(ex.execution_type === "tracker_start" ? "Tracker started" : "Tracker status updated");
+    if (ex.execution_status === "success") toast.success(JOB_DONE[ex.execution_type] || "Tracker status updated");
     else if (ex.execution_status === "skipped") toast.info(ex.error_message || "Nothing to do");
     else toast.error(ex.error_message || `${ex.execution_type} ${ex.execution_status}`);
   });
@@ -44,7 +51,9 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
     ? (t.tracked_minutes || 0) + (now - new Date(t.checked_at).getTime()) / 60000
     : t.tracked_minutes || 0;
   const pct = Math.min(100, (live / Math.max(1, min)) * 100);
-  const earliestEnd = t.first_start_at ? new Date(new Date(t.first_start_at).getTime() + min * 60000).toISOString() : null;
+  const breakPlanned = !!plan.break_status && ["pending", "on_break", "done"].includes(plan.break_status);
+  const breakMin = breakPlanned ? plan.break_minutes || 0 : 0;
+  const earliestEnd = t.first_start_at ? new Date(new Date(t.first_start_at).getTime() + (min + breakMin) * 60000).toISOString() : null;
   const busy = job.running || status.busy;
   const skipped = !status.workday_today;
 
@@ -78,6 +87,9 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
           </div>
           <div className="mt-1 text-xs text-slate-500">
             Minimum {hm(min)} before the session can end{earliestEnd ? ` · earliest end ${time(earliestEnd, tz)}` : ""}
+            {status.break_enabled && (min === status.base_min_work_minutes
+              ? ` · ${hm(Math.max(0, status.base_min_work_minutes - 30))} once today's break is taken`
+              : ` · break taken (${hm(status.base_min_work_minutes)} without a break)`)}
           </div>
         </div>
 
@@ -90,6 +102,9 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
           ) : plan.date ? (
             <ul className="space-y-1">
               <li>Start: <b>{time(plan.start_at, tz)}</b> <span className="text-slate-500">({PLAN_LABEL[plan.start_status || ""] || plan.start_status})</span></li>
+              {plan.break_status && plan.break_status !== "off" && (
+                <li>Break: <b>{time(plan.break_at, tz)} – {time(plan.resume_at, tz)}</b> <span className="text-slate-500">({plan.break_minutes} min, {BREAK_LABEL[plan.break_status] || plan.break_status})</span></li>
+              )}
               <li>End: <b>{time(plan.end_at, tz)}</b> <span className="text-slate-500">({PLAN_LABEL[plan.end_status || ""] || plan.end_status}{plan.end_attempts ? `, attempt ${plan.end_attempts}` : ""})</span></li>
             </ul>
           ) : (
@@ -111,6 +126,9 @@ export function TrackerCard({ status, today, onChanged }: { status: AutomationSt
       <div className="mt-5 flex flex-wrap gap-2 border-t border-slate-100 pt-4">
         <Button variant="secondary" disabled={busy} onClick={go(() => job.start(api.trackerCheck))}>Check now</Button>
         <Button variant="secondary" disabled={busy || !!t.is_running} onClick={() => setConfirmStart(true)}>Start tracker now</Button>
+        {status.shifttrack_mode === "api" && t.is_running && (t.is_paused
+          ? <Button variant="secondary" disabled={busy} onClick={go(() => job.start(api.trackerResume))}>Resume (end break)</Button>
+          : <Button variant="secondary" disabled={busy} onClick={go(() => job.start(api.trackerPause))}>Pause (break)</Button>)}
         {today ? (
           <Link href={`/updates/${today.id}`}><Button variant="secondary">Today&apos;s update / End session</Button></Link>
         ) : (

@@ -130,7 +130,7 @@ export default function CalendarPage() {
 
             <div className="mt-4 flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-600">
               <span className="flex items-center gap-1"><span className="rounded bg-emerald-100 px-1.5 text-emerald-800">▶ start</span> tracker starts {data.start_window}</span>
-              <span className="flex items-center gap-1"><span className="rounded bg-indigo-100 px-1.5 text-indigo-800">■ end</span> session ends {data.end_window} (after 8h30m)</span>
+              <span className="flex items-center gap-1"><span className="rounded bg-indigo-100 px-1.5 text-indigo-800">■ end</span> session ends {data.end_window} (after 8h30m, or 8h with a break)</span>
               <span className="flex items-center gap-1"><span className="h-2 w-2 rounded-full bg-amber-500" /> changed from the default rule</span>
               <span className="flex items-center gap-1">✎ update written (auto = picked from your list) · ✓ submitted</span>
             </div>
@@ -212,7 +212,7 @@ function DayPanel({ day, today, poolSize, onClose, onChanged }: { day: CalDay; t
         </label>
         <label className="flex items-center gap-2 text-sm">
           <input type="checkbox" checked={day.end} disabled={!!busy} onChange={(e) => run("t", () => setDay({ end: e.target.checked }))()} />
-          <span><b>End session</b> in the evening (submits the update below, only after 8h30m tracked)</span>
+          <span><b>End session</b> in the evening (submits the update below, only after 8h30m tracked, or 8h with a break)</span>
         </label>
         <div className="flex flex-wrap gap-2 pt-1">
           <Button variant="secondary" disabled={!!busy} onClick={run("w", () => setDay({ start: true, end: true }), "Marked as a working day")}>Working day</Button>

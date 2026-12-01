@@ -152,6 +152,7 @@ class MockState:
         self.starts: list[dict] = []
         self.api_logins = 0
         self.end_queries: list[dict] = []
+        self.pause_queries: list[dict] = []
         self.mode = "none"
         self.lock = threading.Lock()
         self.tracker: dict = {}
@@ -170,9 +171,32 @@ class MockState:
                             "type": None, "project": None, "trackerData": {"totalTime": 0, "trackerLogs": []}}
         else:
             start = now_ms - running_minutes * 60_000
-            self.tracker = {"isRunning": True, "isPaused": False, "startTime": start, "status": "WORKING",
+            self.tracker = {"_id": "wu-1", "isRunning": True, "isPaused": False, "startTime": start, "status": "WORKING",
                             "type": billing_type, "project": "p2",
-                            "trackerData": {"totalTime": 0, "trackerLogs": [{"type": "WORKING", "startTime": start, "endTime": 0}]}}
+                            "trackerData": {"_id": "tr-1", "totalTime": 0,
+                                            "trackerLogs": [{"type": "WORKING", "startTime": start, "endTime": 0}]}}
+
+    def tracked_hours(self) -> float:
+        """Like ShiftTrack: completed hours (totalTime) + the running segment unless paused."""
+        t = self.tracker
+        hours = float(t["trackerData"].get("totalTime") or 0)
+        if t["isRunning"] and not t["isPaused"] and t["startTime"]:
+            hours += (time.time() * 1000 - t["startTime"]) / 3_600_000
+        return hours
+
+    def toggle_pause(self) -> None:
+        """POST /v2/work-update/web-tracker/status: pause (status BREAK) or resume (status WORKING)."""
+        t, now_ms = self.tracker, int(time.time() * 1000)
+        logs = t["trackerData"].setdefault("trackerLogs", [])
+        if logs and not logs[-1].get("endTime"):
+            logs[-1]["endTime"] = now_ms
+        if not t["isPaused"]:
+            t["trackerData"]["totalTime"] = self.tracked_hours()
+            t.update({"isPaused": True, "status": "BREAK", "startTime": 0})
+            logs.append({"type": "BREAK", "startTime": now_ms, "endTime": 0})
+        else:
+            t.update({"isPaused": False, "status": "WORKING", "startTime": now_ms})
+            logs.append({"type": "WORKING", "startTime": now_ms, "endTime": 0})
 
     def reset(self) -> None:
         with self.lock:
@@ -180,6 +204,7 @@ class MockState:
             self.submissions.clear()
             self.starts.clear()
             self.end_queries.clear()
+            self.pause_queries.clear()
             self.api_logins = 0
             self.mode = "none"
             self.extra_users.clear()
@@ -313,6 +338,21 @@ def make_handler(state: MockState):  # noqa: ANN201
                     state.reset_tracker(0, body.get("type") or "Non-Billable")
                     state.tracker["project"] = body.get("project")
                 return self._json(200, {"success": True, "data": state.tracker})
+            if path == "/v2/work-update/web-tracker/status":   # pause / resume toggle
+                if self._tracker_denied():
+                    return None
+                q = dict(x.split("=", 1) for x in self.path.split("?", 1)[1].split("&") if "=" in x) if "?" in self.path else {}
+                if state.mode == "pause_fail":
+                    return self._json(500, {"success": False, "message": "Internal server error"})
+                with state.lock:
+                    t = state.tracker
+                    if not t["isRunning"]:
+                        return self._json(409, {"success": False, "message": "No running tracker"})
+                    if q.get("trackerId") != t["trackerData"].get("_id") or q.get("workUpdateId") != t.get("_id"):
+                        return self._json(400, {"success": False, "message": "Invalid tracker"})
+                    state.pause_queries.append(q)
+                    state.toggle_pause()
+                return self._json(200, {"success": True, "data": state.tracker})
             if path == "/v2/work-update/web-tracker-update":   # end session + work update
                 if self._tracker_denied():
                     return None
@@ -329,7 +369,7 @@ def make_handler(state: MockState):  # noqa: ANN201
                     if not state.tracker["isRunning"]:
                         return self._json(409, {"message": "No running tracker"})
                     t = state.tracker
-                    hours = (time.time() * 1000 - t["startTime"]) / 3_600_000
+                    hours = state.tracked_hours()
                     state.submissions.append({**body, "date": datetime.now().date().isoformat(), "type": t["type"],
                                               "project": t["project"], "tracked_hours": round(hours, 2)})
                     t.update({"isRunning": False, "status": "COMPLETED", "startTime": 0})
